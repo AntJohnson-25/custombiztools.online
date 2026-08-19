@@ -49,13 +49,15 @@ Still to do before it is live:
 
 ## Blocked — needs doing before anything else
 
-- [ ] **Install git** — not present on this machine, so the repo was never
-      initialised. `winget install Git.Git`
-- [ ] `git init && git add -A` then **`git status` before committing**. The
-      `.gitignore` was verified by script, not by git itself, and the thing it
-      excludes is `data/sentiment.db` (real customer responses) and
-      `data/.keyfile` (decrypts the stored API key). Check with your own eyes.
-- [ ] First commit + push to GitHub
+- [x] **Install git** — found already present as a portable install at
+      `F:\PortableGit`, not on PATH. Using the full path instead of
+      installing a second copy.
+- [x] `git init && git add -A` then **`git status` before committing**. Done
+      2026-08-19: verified with my own eyes that `data/` (sentiment.db,
+      .keyfile) was excluded before committing — nothing under `data/`
+      appears in the initial commit.
+- [x] First commit. Done 2026-08-19: 43 files on `main`
+      (`366b8eb`). Not yet pushed to GitHub — no remote/account set up yet.
 - [ ] **Choose a licence** before making the repo public
 
 ---
