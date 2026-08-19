@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="dark">
+<title>Feedback</title>
+<link rel="stylesheet" href="/static/css/app.css">
+<script src="https://unpkg.com/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
+<script src="/static/config.js"></script>
+<script src="/static/branding.js"></script>
+</head>
+<body>
+
+<div class="shell" style="padding-top:8vh;max-width:520px;">
+  <div id="form-root">
+    <p style="color:var(--ink-soft);">Loading…</p>
+  </div>
+</div>
+
+<script>
+const sb = window.supabase.createClient(
+  window.APP_CONFIG.SUPABASE_URL,
+  window.APP_CONFIG.SUPABASE_PUBLISHABLE_KEY
+);
+
+const slug = new URLSearchParams(window.location.search).get("f");
+const root = document.getElementById("form-root");
+
+function renderQuestion(q, i) {
+  const req = q.is_required ? "required" : "";
+  const label = `<label style="margin-top:${i === 0 ? 0 : 18}px;">${escapeHtml(q.text)}${q.is_required ? " *" : ""}</label>`;
+
+  if (q.type === "text") {
+    return `${label}<textarea name="${q.id}" rows="3" ${req}></textarea>`;
+  }
+  if (q.type === "rating") {
+    return `${label}<div style="display:flex;gap:8px;margin-top:4px;">
+      ${[1,2,3,4,5].map(n => `
+        <label style="display:flex;align-items:center;gap:4px;font-weight:400;">
+          <input type="radio" name="${q.id}" value="${n}" ${req} style="width:auto;"> ${n}
+        </label>`).join("")}
+    </div>`;
+  }
+  if (q.type === "yes_no") {
+    return `${label}<div style="display:flex;gap:16px;margin-top:4px;">
+      <label style="display:flex;align-items:center;gap:4px;font-weight:400;">
+        <input type="radio" name="${q.id}" value="Yes" ${req} style="width:auto;"> Yes
+      </label>
+      <label style="display:flex;align-items:center;gap:4px;font-weight:400;">
+        <input type="radio" name="${q.id}" value="No" ${req} style="width:auto;"> No
+      </label>
+    </div>`;
+  }
+  if (q.type === "multiple_choice") {
+    return `${label}<select name="${q.id}" ${req}>
+      <option value="">Choose one…</option>
+      ${(q.options || []).map(o => `<option value="${escapeHtml(o)}">${escapeHtml(o)}</option>`).join("")}
+    </select>`;
+  }
+  return "";
+}
+
+function escapeHtml(s) {
+  const d = document.createElement("div");
+  d.innerText = s;
+  return d.innerHTML;
+}
+
+async function load() {
+  if (!slug) {
+    root.innerHTML = `<div class="card"><p>No form specified.</p></div>`;
+    return;
+  }
+
+  const { data: form, error: fErr } = await sb.from("forms")
+    .select("id, name, design")
+    .eq("slug", slug)
+    .eq("status", "published")
+    .maybeSingle();
+
+  if (fErr || !form) {
+    root.innerHTML = `<div class="card"><p>This form isn't available. It may be unpublished or the link may be wrong.</p></div>`;
+    return;
+  }
+
+  const design = normalizeDesign(form.design);
+  const styleTag = document.createElement("style");
+  styleTag.textContent = designCss(design);
+  document.head.appendChild(styleTag);
+
+  const logoUrl = design.logo_path ? sb.storage.from("branding").getPublicUrl(design.logo_path).data.publicUrl : null;
+  const coverUrl = design.cover_path ? sb.storage.from("branding").getPublicUrl(design.cover_path).data.publicUrl : null;
+
+  const { data: questions, error: qErr } = await sb.from("questions")
+    .select("id, text, type, options, is_required")
+    .eq("form_id", form.id)
+    .eq("is_archived", false)
+    .order("order_index");
+
+  if (qErr || !questions || questions.length === 0) {
+    root.innerHTML = `<div class="card"><p>This form has no questions yet.</p></div>`;
+    return;
+  }
+
+  root.innerHTML = `
+    ${coverUrl ? `<img src="${coverUrl}" alt="" style="width:100%;max-height:200px;object-fit:cover;border-radius:10px;margin-bottom:20px;">` : ""}
+    ${logoUrl ? `<img src="${logoUrl}" alt="" style="max-height:44px;margin-bottom:16px;display:block;">` : ""}
+    <h1 style="font-size:24px;margin:0 0 8px;">${escapeHtml(design.headline || form.name)}</h1>
+    ${design.intro ? `<p style="color:var(--ink-soft);margin:0 0 20px;">${escapeHtml(design.intro)}</p>` : ""}
+    <form id="survey-form">
+      <div class="card">
+        ${questions.map(renderQuestion).join("")}
+        <!-- Honeypot: real users never see or fill this. -->
+        <div style="position:absolute;left:-9999px;" aria-hidden="true">
+          <input type="text" name="website" tabindex="-1" autocomplete="off">
+        </div>
+        <button class="btn btn-accent" type="submit" style="margin-top:20px;width:100%;justify-content:center;">
+          Submit
+        </button>
+        <p id="submit-error" style="color:var(--negative);font-size:13px;margin:10px 0 0;display:none;"></p>
+      </div>
+    </form>
+  `;
+
+  document.getElementById("survey-form").addEventListener("submit", (e) => submit(e, form, questions, design));
+}
+
+async function submit(e, form, questions, design) {
+  e.preventDefault();
+  const fd = new FormData(e.target);
+
+  if (fd.get("website")) return; // honeypot tripped — silently drop
+
+  for (const q of questions) {
+    if (q.is_required && !fd.get(q.id)) {
+      const err = document.getElementById("submit-error");
+      err.textContent = "Please answer all required questions.";
+      err.style.display = "";
+      return;
+    }
+  }
+
+  const submissionId = crypto.randomUUID();
+
+  const { error: sErr } = await sb.from("submissions").insert({ id: submissionId, form_id: form.id });
+  if (sErr) {
+    document.getElementById("submit-error").textContent = "Could not submit — please try again.";
+    document.getElementById("submit-error").style.display = "";
+    return;
+  }
+
+  const answers = questions
+    .map(q => ({ submission_id: submissionId, question_id: q.id, value: fd.get(q.id) }))
+    .filter(a => a.value);
+
+  await sb.from("answers").insert(answers);
+
+  root.innerHTML = `<div class="card"><h2 style="margin:0 0 8px;font-size:20px;">${escapeHtml(design.thanks_title)}</h2>
+    <p style="color:var(--ink-soft);margin:0;">${escapeHtml(design.thanks_body)}</p></div>`;
+}
+
+load();
+</script>
+</body>
+</html>

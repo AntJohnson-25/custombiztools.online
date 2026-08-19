@@ -1,0 +1,50 @@
+{% extends "_base.html" %}
+{% block title %}Sign in — Custom Inquiries{% endblock %}
+{# No nav: there is nothing to navigate to until you're signed in, and a nav
+   full of links that all bounce back here reads as a broken app. #}
+{% block nav %}{% endblock %}
+{% block content %}
+<div style="max-width:380px;margin:12vh auto 0;">
+  <h1 style="font-size:26px;margin:0 0 6px;">Custom Inquiries</h1>
+  <p style="color:var(--ink-soft);margin:0 0 24px;font-size:14px;line-height:1.5;">
+    Sign in to build forms and read results. Your customers don&rsquo;t need an
+    account &mdash; they just open the form link.
+  </p>
+
+  <div class="card">
+    <form onsubmit="signIn(event)">
+      <label for="password">Password</label>
+      <input type="password" id="password" autocomplete="current-password" autofocus>
+      <button class="btn btn-accent" type="submit" style="width:100%;justify-content:center;margin-top:14px;">
+        Sign in
+      </button>
+      <p id="error" style="color:var(--negative);font-size:13px;margin:12px 0 0;display:none;"></p>
+    </form>
+  </div>
+</div>
+
+<script>
+const NEXT = {{ next_url | tojson }};
+
+async function signIn(e){
+  e.preventDefault();
+  const err = document.getElementById('error');
+  err.style.display = 'none';
+  const res = await fetch('/api/signin', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({password: document.getElementById('password').value}),
+  });
+  if(res.ok){
+    // Only ever send the user to a path on this site — an open redirect here
+    // would let a phishing link bounce through our domain.
+    window.location.href = (typeof NEXT === 'string' && NEXT.startsWith('/') && !NEXT.startsWith('//'))
+      ? NEXT : '/';
+    return;
+  }
+  const data = await res.json().catch(() => ({}));
+  err.textContent = data.detail || 'Could not sign in.';
+  err.style.display = '';
+}
+</script>
+{% endblock %}

@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="dark">
+<title>Custom Inquiries</title>
+<link rel="stylesheet" href="/static/css/app.css">
+<script src="https://unpkg.com/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
+<script crossorigin="anonymous"
+        data-clerk-publishable-key="pk_test_a25vd2luZy1wYW5nb2xpbi03ODcxLmNsZXJrLmFjY291bnRzLmRldiQ"
+        src="https://knowing-pangolin-7871.clerk.accounts.dev/npm/@clerk/clerk-js@latest/dist/clerk.browser.js"></script>
+<script src="/static/config.js"></script>
+<script src="/static/auth.js"></script>
+</head>
+<body>
+
+<div id="clerk-sign-in" style="display:none;max-width:380px;margin:12vh auto 0;"></div>
+
+<div id="app" style="display:none;">
+  <div class="nav">
+    <div class="nav-inner">
+      <a href="/" class="nav-brand">
+        <span class="dot"></span>
+        <span>Custom Inquiries</span>
+      </a>
+      <div class="nav-links" style="display:flex;align-items:center;gap:16px;">
+        <a href="/" class="nav-link active">Forms</a>
+        <a href="/settings.html" class="nav-link">Settings</a>
+        <div id="clerk-user-button"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="shell" style="padding-top:32px;padding-bottom:64px;">
+    <div style="display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:28px;">
+      <div>
+        <h1 style="font-size:30px;margin:0 0 6px;">Your forms</h1>
+        <p style="color:var(--ink-soft);margin:0;">Create a feedback form, then watch responses roll in.</p>
+      </div>
+      <a href="/builder.html" class="btn btn-accent">+ New form</a>
+    </div>
+    <div id="forms-list"></div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+initApp({
+  onReady: async ({ supabase }) => {
+    const el = document.getElementById("forms-list");
+
+    const { data: forms, error } = await supabase
+      .from("forms")
+      .select("id, name, slug, status, created_at, submissions(count)")
+      .order("created_at", { ascending: false });
+
+    if (error) {
+      el.innerHTML = `<div class="card"><p style="color:var(--negative);">Could not load forms: ${escapeHtml(error.message)}</p></div>`;
+      return;
+    }
+
+    if (!forms || forms.length === 0) {
+      el.innerHTML = `<div class="card empty-state">
+        <h3>No forms yet</h3>
+        <p>Build your first feedback form to start collecting responses.</p>
+        <a href="/builder.html" class="btn btn-accent" style="margin-top:12px;">+ New form</a>
+      </div>`;
+      return;
+    }
+
+    el.innerHTML = '<div class="card" style="padding:0;overflow:hidden;"><table>' +
+      '<tr><th>Form</th><th>Status</th><th>Created</th><th>Responses</th><th></th></tr>' +
+      forms.map(f => `
+        <tr>
+          <td><strong>${escapeHtml(f.name)}</strong></td>
+          <td class="mono" style="color:var(--ink-soft);">${escapeHtml(f.status)}</td>
+          <td class="mono" style="color:var(--ink-soft);">${new Date(f.created_at).toLocaleDateString()}</td>
+          <td class="mono">${f.submissions?.[0]?.count ?? 0}</td>
+          <td style="text-align:right;white-space:nowrap;">
+            <button class="btn btn-accent" style="padding:6px 12px;font-size:13px;"
+                    onclick="copyLink('${f.slug}', this)">Copy link</button>
+            <a href="/s.html?f=${f.slug}" target="_blank" class="btn btn-secondary" style="padding:6px 12px;font-size:13px;">View form</a>
+            <a href="/dashboard.html?form=${f.id}" class="btn btn-secondary" style="padding:6px 12px;font-size:13px;">Dashboard</a>
+            <a href="/builder.html?id=${f.id}" class="btn btn-secondary" style="padding:6px 12px;font-size:13px;">Edit</a>
+          </td>
+        </tr>`).join('') +
+      '</table></div>';
+  },
+});
+
+async function copyLink(slug, btn) {
+  const url = `${window.location.origin}/s.html?f=${slug}`;
+  const done = () => {
+    const original = btn.textContent;
+    btn.textContent = 'Copied';
+    setTimeout(() => { btn.textContent = original; }, 1600);
+    showToast('Form link copied — paste it on your site');
+  };
+  try {
+    await navigator.clipboard.writeText(url);
+    done();
+  } catch (e) {
+    window.prompt('Copy this form link:', url);
+  }
+}
+</script>
+</body>
+</html>

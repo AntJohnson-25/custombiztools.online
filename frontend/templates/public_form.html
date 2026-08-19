@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="{{ design.theme }}">
+<title>{{ headline }}</title>
+<link rel="stylesheet" href="/static/css/app.css?v={{ css_v }}">
+<style>{{ design_css }}</style>
+</head>
+<body class="pf-body">
+<div class="shell pf-shell">
+  {% if cover_url %}
+  <div class="pf-cover"><img src="{{ cover_url }}" alt=""></div>
+  {% endif %}
+
+  {% if logo_url %}
+  <div class="form-brand"><img src="{{ logo_url }}" alt=""></div>
+  {% endif %}
+
+  <h1 class="display pf-headline">{{ headline }}</h1>
+  {% if intro %}<p class="pf-intro">{{ intro }}</p>{% endif %}
+
+  <div id="form-root"><p style="color:var(--ink-soft);">Loading&hellip;</p></div>
+</div>
+<div class="toast" id="toast"></div>
+<script>
+const formId = "{{ form_id }}";
+const THANKS = {"title": {{ thanks_title|tojson }}, "body": {{ thanks_body|tojson }}};
+
+function showToast(msg, isError){
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.style.borderColor = isError ? '#E07A62' : '';
+  t.style.color = isError ? '#E07A62' : '';
+  t.classList.add('show');
+  setTimeout(()=>t.classList.remove('show'), 3000);
+}
+
+async function load(){
+  const res = await fetch(`/api/forms/${formId}`);
+  if(!res.ok){
+    document.getElementById('form-root').innerHTML = '<div class="empty-state"><h3>This form is no longer available</h3></div>';
+    return;
+  }
+  const form = await res.json();
+  const root = document.getElementById('form-root');
+  root.innerHTML = '<form id="feedback-form" class="card"></form>';
+  const fEl = document.getElementById('feedback-form');
+  form.questions.forEach(q => {
+    const wrap = document.createElement('div');
+    wrap.style.marginBottom = '20px';
+    const req = q.is_required ? ' <span class="req-star" aria-hidden="true">*</span>' : '';
+    wrap.innerHTML = `<label style="font-size:15px;color:var(--ink);margin-bottom:8px;">${escapeHtml(q.question_text)}${req}</label>`;
+    wrap.dataset.questionWrap = q.question_id;
+    let input;
+    if(q.question_type === 'text'){
+      input = document.createElement('textarea');
+      input.rows = 3;
+    } else if(q.question_type === 'rating'){
+      input = document.createElement('div');
+      input.style.display = 'flex'; input.style.gap = '8px';
+      for(let i=1;i<=5;i++){
+        const b = document.createElement('button');
+        b.type='button'; b.textContent=i; b.className='btn btn-secondary';
+        b.style.width='44px';
+        b.onclick = ()=>{ input.dataset.value = i;
+          [...input.children].forEach(c=>{c.classList.remove('btn-accent');c.classList.add('btn-secondary');});
+          b.classList.remove('btn-secondary'); b.classList.add('btn-accent'); };
+        input.appendChild(b);
+      }
+    } else if(q.question_type === 'multiple_choice'){
+      input = document.createElement('select');
+      const blank = document.createElement('option'); blank.textContent='Select…'; blank.value='';
+      input.appendChild(blank);
+      (q.options||[]).forEach(o=>{
+        const opt = document.createElement('option'); opt.textContent=o; opt.value=o;
+        input.appendChild(opt);
+      });
+    } else if(q.question_type === 'yes_no'){
+      input = document.createElement('div');
+      input.style.display='flex'; input.style.gap='8px';
+      ['Yes','No'].forEach(v=>{
+        const b = document.createElement('button');
+        b.type='button'; b.textContent=v; b.className='btn btn-secondary';
+        b.onclick = ()=>{ input.dataset.value = v;
+          [...input.children].forEach(c=>{c.classList.remove('btn-accent');c.classList.add('btn-secondary');});
+          b.classList.remove('btn-secondary'); b.classList.add('btn-accent'); };
+        input.appendChild(b);
+      });
+    }
+    input.dataset.questionId = q.question_id;
+    input.dataset.qtype = q.question_type;
+    if(q.is_required) input.dataset.required = '1';
+    wrap.appendChild(input);
+    fEl.appendChild(wrap);
+  });
+  const submitBtn = document.createElement('button');
+  submitBtn.type = 'button'; submitBtn.className='btn btn-accent'; submitBtn.textContent='Submit feedback';
+  submitBtn.onclick = submit;
+  fEl.appendChild(submitBtn);
+}
+
+async function submit(){
+  const fEl = document.getElementById('feedback-form');
+  const answers = [];
+  fEl.querySelectorAll('[data-question-id]').forEach(input => {
+    let val = '';
+    if(input.tagName === 'TEXTAREA' || input.tagName === 'SELECT') val = input.value;
+    else val = input.dataset.value || '';
+    if(val) answers.push({ question_id: input.dataset.questionId, response_text: String(val) });
+  });
+  const answeredIds = new Set(answers.map(a => a.question_id));
+  const missing = [...fEl.querySelectorAll('[data-required]')]
+    .filter(el => !answeredIds.has(el.dataset.questionId));
+  fEl.querySelectorAll('[data-question-wrap]').forEach(w => w.classList.remove('is-missing'));
+  if(missing.length){
+    missing.forEach(el => {
+      const wrap = fEl.querySelector(`[data-question-wrap="${el.dataset.questionId}"]`);
+      if(wrap) wrap.classList.add('is-missing');
+    });
+    const first = fEl.querySelector('.is-missing');
+    if(first) first.scrollIntoView({behavior:'smooth', block:'center'});
+    showToast(missing.length === 1 ? 'Please answer the highlighted question' : `Please answer ${missing.length} required questions`, true);
+    return;
+  }
+  if(answers.length === 0){ showToast('Please answer at least one question', true); return; }
+  const res = await fetch(`/api/forms/${formId}/submit`, {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ answers, metadata: { user_agent: navigator.userAgent } })
+  });
+  if(!res.ok){
+    const err = await res.json().catch(()=>({}));
+    const detail = err.detail;
+    if(detail && detail.error === 'required_missing'){
+      showToast('Please answer all required questions', true);
+    } else {
+      showToast(typeof detail === 'string' ? detail : 'Something went wrong submitting', true);
+    }
+    return;
+  }
+  document.getElementById('form-root').innerHTML = `
+    <div class="card empty-state">
+      <h3>${escapeHtml(THANKS.title)}</h3>
+      <p>${escapeHtml(THANKS.body)}</p>
+    </div>`;
+}
+function escapeHtml(s){ const d=document.createElement('div'); d.innerText=s==null?'':s; return d.innerHTML; }
+load();
+</script>
+</body>
+</html>

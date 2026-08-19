@@ -1,0 +1,383 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="dark">
+<title>Dashboard — Custom Inquiries</title>
+<link rel="stylesheet" href="/static/css/app.css">
+<script src="https://unpkg.com/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
+<script crossorigin="anonymous"
+        data-clerk-publishable-key="pk_test_a25vd2luZy1wYW5nb2xpbi03ODcxLmNsZXJrLmFjY291bnRzLmRldiQ"
+        src="https://knowing-pangolin-7871.clerk.accounts.dev/npm/@clerk/clerk-js@latest/dist/clerk.browser.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+<script src="/static/config.js"></script>
+<script src="/static/auth.js"></script>
+<script src="/static/ai.js"></script>
+<script src="/static/recommendations.js"></script>
+</head>
+<body>
+
+<div id="clerk-sign-in" style="display:none;max-width:380px;margin:12vh auto 0;"></div>
+
+<div id="app" style="display:none;">
+  <div class="nav">
+    <div class="nav-inner">
+      <a href="/" class="nav-brand"><span class="dot"></span><span>Custom Inquiries</span></a>
+      <div class="nav-links" style="display:flex;align-items:center;gap:16px;">
+        <a href="/" class="nav-link">Forms</a>
+        <a href="/settings.html" class="nav-link">Settings</a>
+        <div id="clerk-user-button"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="shell" style="padding-top:32px;padding-bottom:64px;">
+    <div style="display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:24px;flex-wrap:wrap;gap:12px;">
+      <div>
+        <h1 id="form-title" style="font-size:28px;margin:0 0 6px;">Dashboard</h1>
+        <p style="color:var(--ink-soft);margin:0;" id="form-sub"></p>
+      </div>
+      <a id="edit-link" class="btn btn-secondary" href="#">Edit form</a>
+    </div>
+
+    <div id="ai-banner"></div>
+    <div id="kpis"></div>
+    <div id="charts" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:16px 0;"></div>
+    <div id="recommendations"></div>
+    <div id="responses" style="margin-top:16px;"></div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+// Sentiment is a diverging scale: two opposed poles with a neutral midpoint.
+// Validated with the palette contrast checker — see TODO.md "Decisions
+// already made" before changing any of these.
+const CHART_POSITIVE = '#4FB08F';
+const CHART_NEUTRAL  = '#6B7280';
+const CHART_NEGATIVE = '#E07A62';
+const CHART_TOPIC    = '#3987E5';
+
+Chart.defaults.color = '#98A19B';
+Chart.defaults.borderColor = 'rgba(233,236,233,.07)';
+Chart.defaults.font.family = "'Inter', system-ui, sans-serif";
+
+const formId = new URLSearchParams(window.location.search).get("form");
+let sb, form, questions, submissions, answerIndex, aiCfg;
+let charts = {};
+
+function textQuestionIds() {
+  return new Set(questions.filter(q => q.type === "text").map(q => q.id));
+}
+
+async function loadData() {
+  const { data: f, error: fErr } = await sb.from("forms")
+    .select("id, name, slug, status").eq("id", formId).single();
+  if (fErr || !f) throw new Error("Could not load this form.");
+  form = f;
+
+  const { data: qs } = await sb.from("questions")
+    .select("id, text, type, order_index").eq("form_id", form.id).order("order_index");
+  questions = qs || [];
+
+  const { data: subs, error: sErr } = await sb.from("submissions")
+    .select("id, created_at, answers(id, question_id, value)")
+    .eq("form_id", form.id)
+    .order("created_at", { ascending: false });
+  if (sErr) throw new Error(sErr.message);
+  submissions = subs || [];
+
+  const answerIds = submissions.flatMap(s => s.answers.map(a => a.id));
+  let analyses = [];
+  if (answerIds.length) {
+    const { data } = await sb.from("analyses").select("*").in("answer_id", answerIds);
+    analyses = data || [];
+  }
+  const analysisByAnswer = new Map(analyses.map(a => [a.answer_id, a]));
+  answerIndex = new Map();
+  for (const s of submissions) {
+    for (const a of s.answers) {
+      answerIndex.set(a.id, { ...a, submission_id: s.id, created_at: s.created_at, analysis: analysisByAnswer.get(a.id) || null });
+    }
+  }
+}
+
+function renderHeader() {
+  document.getElementById("form-title").textContent = form.name;
+  document.getElementById("form-sub").textContent = `Status: ${form.status}`;
+  document.getElementById("edit-link").href = `/builder.html?id=${form.id}`;
+}
+
+function renderAIBanner(unanalyzedCount) {
+  const el = document.getElementById("ai-banner");
+  aiCfg = loadAISettings();
+
+  if (!aiCfg) {
+    el.innerHTML = `<div class="card" style="margin-bottom:16px;">
+      <p style="margin:0;">No AI provider configured. <a href="/settings.html">Add an API key</a> to start analysing responses.</p>
+    </div>`;
+    return;
+  }
+  if (unanalyzedCount === 0) {
+    el.innerHTML = "";
+    return;
+  }
+  el.innerHTML = `<div class="card" style="margin-bottom:16px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+    <p style="margin:0;">${unanalyzedCount} response${unanalyzedCount === 1 ? "" : "s"} not yet analysed.</p>
+    <div style="display:flex;align-items:center;gap:10px;">
+      <span id="analyze-progress" style="font-size:13px;color:var(--ink-soft);"></span>
+      <button class="btn btn-accent" id="analyze-btn" onclick="runAnalysis()">Analyze responses</button>
+    </div>
+  </div>`;
+}
+
+function unanalyzedAnswers() {
+  const textIds = textQuestionIds();
+  return [...answerIndex.values()].filter(a =>
+    textIds.has(a.question_id) &&
+    a.value &&
+    (!a.analysis || a.analysis.status !== "complete")
+  );
+}
+
+async function runAnalysis() {
+  const btn = document.getElementById("analyze-btn");
+  const progress = document.getElementById("analyze-progress");
+  const targets = unanalyzedAnswers();
+  btn.disabled = true;
+
+  let done = 0;
+  const CONCURRENCY = 3;
+  let idx = 0;
+
+  async function worker() {
+    while (idx < targets.length) {
+      const a = targets[idx++];
+      try {
+        const result = await analyzeText(aiCfg, a.value);
+        await sb.from("analyses").upsert({
+          answer_id: a.id,
+          sentiment: result.sentiment,
+          score: result.sentiment_score,
+          emotion: result.emotion,
+          topics: result.topics || [],
+          confidence: result.confidence,
+          status: "complete",
+          model: aiCfg.model,
+          error: null,
+        });
+      } catch (e) {
+        await sb.from("analyses").upsert({
+          answer_id: a.id,
+          status: "failed",
+          error: e.message,
+          model: aiCfg.model,
+        });
+      }
+      done++;
+      progress.textContent = `Analyzing ${done}/${targets.length}…`;
+    }
+  }
+
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, targets.length) }, worker));
+  progress.textContent = "";
+  await refresh();
+}
+
+function completeAnalyses() {
+  return [...answerIndex.values()].filter(a => a.analysis && a.analysis.status === "complete");
+}
+
+function renderKPIs(complete) {
+  const el = document.getElementById("kpis");
+  const counts = { positive: 0, neutral: 0, negative: 0 };
+  for (const a of complete) if (counts[a.analysis.sentiment] !== undefined) counts[a.analysis.sentiment]++;
+
+  el.innerHTML = `<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px;">
+    <div class="card"><div style="font-size:12px;color:var(--ink-soft);">Responses</div><div style="font-size:26px;font-weight:600;">${submissions.length}</div></div>
+    <div class="card"><div style="font-size:12px;color:var(--ink-soft);">Positive</div><div style="font-size:26px;font-weight:600;color:${CHART_POSITIVE};">${counts.positive}</div></div>
+    <div class="card"><div style="font-size:12px;color:var(--ink-soft);">Neutral</div><div style="font-size:26px;font-weight:600;color:${CHART_NEUTRAL};">${counts.neutral}</div></div>
+    <div class="card"><div style="font-size:12px;color:var(--ink-soft);">Negative</div><div style="font-size:26px;font-weight:600;color:${CHART_NEGATIVE};">${counts.negative}</div></div>
+  </div>`;
+  return counts;
+}
+
+function renderCharts(complete, counts) {
+  const el = document.getElementById("charts");
+  if (complete.length === 0) {
+    el.innerHTML = "";
+    return;
+  }
+  el.innerHTML = `
+    <div class="card"><h3 style="margin:0 0 12px;font-size:15px;">Sentiment mix</h3><canvas id="chart-mix" height="220"></canvas></div>
+    <div class="card"><h3 style="margin:0 0 12px;font-size:15px;">Topics mentioned</h3><canvas id="chart-topics" height="220"></canvas></div>
+    <div class="card" style="grid-column:1/-1;"><h3 style="margin:0 0 12px;font-size:15px;">Trend</h3><canvas id="chart-trend" height="160"></canvas></div>
+  `;
+
+  Object.values(charts).forEach(c => c.destroy());
+  charts = {};
+
+  charts.mix = new Chart(document.getElementById("chart-mix"), {
+    type: "doughnut",
+    data: {
+      labels: ["Positive", "Neutral", "Negative"],
+      datasets: [{ data: [counts.positive, counts.neutral, counts.negative], backgroundColor: [CHART_POSITIVE, CHART_NEUTRAL, CHART_NEGATIVE], borderWidth: 0 }],
+    },
+    options: { plugins: { legend: { position: "bottom" } } },
+  });
+
+  const topicCounts = {};
+  for (const a of complete) for (const t of (a.analysis.topics || [])) topicCounts[t] = (topicCounts[t] || 0) + 1;
+  const topTopics = Object.entries(topicCounts).sort((a, b) => b[1] - a[1]).slice(0, 8);
+
+  charts.topics = new Chart(document.getElementById("chart-topics"), {
+    type: "bar",
+    data: { labels: topTopics.map(t => t[0]), datasets: [{ data: topTopics.map(t => t[1]), backgroundColor: CHART_TOPIC }] },
+    options: { indexAxis: "y", plugins: { legend: { display: false } }, scales: { x: { beginAtZero: true, ticks: { precision: 0 } } } },
+  });
+
+  // Stacked columns, not lines: columns still read correctly with only a day
+  // or two of data, where a line chart is an empty grid. See TODO.md.
+  const byDay = {};
+  for (const a of complete) {
+    const day = new Date(a.created_at).toISOString().slice(0, 10);
+    byDay[day] = byDay[day] || { positive: 0, neutral: 0, negative: 0 };
+    byDay[day][a.analysis.sentiment]++;
+  }
+  const days = Object.keys(byDay).sort();
+
+  charts.trend = new Chart(document.getElementById("chart-trend"), {
+    type: "bar",
+    data: {
+      labels: days,
+      datasets: [
+        { label: "Positive", data: days.map(d => byDay[d].positive), backgroundColor: CHART_POSITIVE, stack: "s" },
+        { label: "Neutral", data: days.map(d => byDay[d].neutral), backgroundColor: CHART_NEUTRAL, stack: "s" },
+        { label: "Negative", data: days.map(d => byDay[d].negative), backgroundColor: CHART_NEGATIVE, stack: "s" },
+      ],
+    },
+    options: { scales: { x: { stacked: true }, y: { stacked: true, ticks: { precision: 0 } } } },
+  });
+}
+
+function renderRecommendations(complete, counts) {
+  const el = document.getElementById("recommendations");
+  if (complete.length === 0) {
+    el.innerHTML = "";
+    return;
+  }
+
+  el.innerHTML = `<div class="card" style="margin-bottom:16px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <h3 style="margin:0;font-size:15px;">What to do about it</h3>
+      <button class="btn btn-secondary" id="rec-btn" onclick="getRecommendations()" ${aiCfg ? "" : "disabled"}>Get recommendations</button>
+    </div>
+    <div id="rec-list" style="margin-top:12px;"></div>
+  </div>`;
+}
+
+async function getRecommendations() {
+  const btn = document.getElementById("rec-btn");
+  const list = document.getElementById("rec-list");
+  btn.disabled = true;
+  list.innerHTML = `<p style="color:var(--ink-soft);font-size:13px;">Thinking…</p>`;
+
+  const complete = completeAnalyses();
+  const counts = { positive: 0, neutral: 0, negative: 0 };
+  const topicCounts = {}, emotionCounts = {};
+  for (const a of complete) {
+    counts[a.analysis.sentiment]++;
+    for (const t of (a.analysis.topics || [])) topicCounts[t] = (topicCounts[t] || 0) + 1;
+    if (a.analysis.emotion) emotionCounts[a.analysis.emotion] = (emotionCounts[a.analysis.emotion] || 0) + 1;
+  }
+  const byDay = {};
+  for (const a of complete) {
+    const day = new Date(a.created_at).toISOString().slice(0, 10);
+    byDay[day] = byDay[day] || { positive: 0, neutral: 0, negative: 0 };
+    byDay[day][a.analysis.sentiment]++;
+  }
+  const trend = Object.entries(byDay).sort(([a],[b]) => a < b ? -1 : 1).map(([date, v]) => ({ date, ...v }));
+
+  const data = {
+    form_name: form.name,
+    total_responses: submissions.length,
+    total_answers: [...answerIndex.values()].length,
+    sentiment_counts: counts,
+    topic_counts: topicCounts,
+    emotion_counts: emotionCounts,
+    trend,
+    responses: complete.map(a => ({ status: "complete", text: a.value, sentiment: a.analysis.sentiment, emotion: a.analysis.emotion })),
+  };
+
+  try {
+    const recs = await generateRecommendations(aiCfg, data);
+    list.innerHTML = recs.map(r => `
+      <div style="padding:12px 0;border-top:1px solid var(--border);">
+        <div style="font-weight:600;margin-bottom:4px;">${escapeHtml(r.action)}</div>
+        <div style="font-size:13px;color:var(--ink-soft);margin-bottom:2px;">Evidence: ${escapeHtml(r.evidence)}</div>
+        <div style="font-size:13px;color:var(--ink-soft);">Measure: ${escapeHtml(r.measure)}</div>
+      </div>`).join("");
+  } catch (e) {
+    list.innerHTML = `<p style="color:var(--negative);font-size:13px;">${escapeHtml(e.message)}</p>`;
+  }
+  btn.disabled = false;
+}
+
+function renderResponsesTable() {
+  const el = document.getElementById("responses");
+  if (submissions.length === 0) {
+    el.innerHTML = `<div class="card empty-state"><h3>No responses yet</h3><p>Share the form link to start collecting feedback.</p></div>`;
+    return;
+  }
+
+  el.innerHTML = `<h3 style="font-size:15px;margin:0 0 10px;">All responses</h3>` +
+    '<div class="card" style="padding:0;overflow:auto;"><table>' +
+    `<tr><th>Submitted</th>${questions.map(q => `<th>${escapeHtml(q.text)}</th>`).join("")}</tr>` +
+    submissions.map(s => {
+      const byQ = new Map(s.answers.map(a => [a.question_id, a]));
+      return `<tr>
+        <td class="mono" style="color:var(--ink-soft);white-space:nowrap;">${new Date(s.created_at).toLocaleString()}</td>
+        ${questions.map(q => {
+          const a = byQ.get(q.id);
+          const val = a ? escapeHtml(a.value ?? "") : "";
+          const tag = a && a.analysis && a.analysis.status === "complete"
+            ? `<span class="mono" style="font-size:11px;color:var(--ink-soft);"> [${a.analysis.sentiment}]</span>`
+            : "";
+          return `<td>${val}${tag}</td>`;
+        }).join("")}
+      </tr>`;
+    }).join("") +
+    "</table></div>";
+}
+
+async function refresh() {
+  await loadData();
+  const complete = completeAnalyses();
+  const unanalyzed = unanalyzedAnswers();
+  renderHeader();
+  renderAIBanner(unanalyzed.length);
+  const counts = renderKPIs(complete);
+  renderCharts(complete, counts);
+  renderRecommendations(complete, counts);
+  renderResponsesTable();
+}
+
+initApp({
+  onReady: async ({ supabase }) => {
+    sb = supabase;
+    if (!formId) {
+      document.getElementById("responses").innerHTML = `<div class="card"><p>No form specified.</p></div>`;
+      return;
+    }
+    try {
+      await refresh();
+    } catch (e) {
+      document.getElementById("responses").innerHTML = `<div class="card"><p style="color:var(--negative);">${escapeHtml(e.message)}</p></div>`;
+    }
+  },
+});
+</script>
+</body>
+</html>

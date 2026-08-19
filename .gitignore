@@ -1,0 +1,43 @@
+# ---------------------------------------------------------------- secrets --
+# .keyfile is the Fernet key that decrypts the stored provider API key.
+# sentiment.db holds real customer responses. Neither ever goes to GitHub.
+.keyfile
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+
+# --------------------------------------------------------------- app data --
+data/
+!data/.gitkeep
+
+# ------------------------------------------------------------------ python --
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+my_env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# ------------------------------------------------------------------ build --
+build/
+dist/
+*.spec
+
+# -------------------------------------------------------------------- node --
+node_modules/
+
+# --------------------------------------------------------------------- os --
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ------------------------------------------------------------------ editor --
+.vscode/
+.idea/
+*.swp

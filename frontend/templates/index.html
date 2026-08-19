@@ -1,0 +1,67 @@
+{% extends "_base.html" %}
+{% block title %}Forms — Custom Inquiries{% endblock %}
+{% block content %}
+<div style="display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:28px;">
+  <div>
+    <h1 style="font-size:30px;margin:0 0 6px;">Your forms</h1>
+    <p style="color:var(--ink-soft);margin:0;">Create a feedback form, then watch sentiment roll in.</p>
+  </div>
+  <a href="/builder" class="btn btn-accent">+ New form</a>
+</div>
+
+<div id="forms-list"></div>
+
+<script>
+async function load(){
+  const res = await fetch('/api/forms');
+  const forms = await res.json();
+  const el = document.getElementById('forms-list');
+  if(forms.length === 0){
+    el.innerHTML = `<div class="card empty-state">
+      <h3>No forms yet</h3>
+      <p>Build your first feedback form to start collecting responses.</p>
+      <a href="/builder" class="btn btn-accent" style="margin-top:12px;">+ New form</a>
+    </div>`;
+    return;
+  }
+  el.innerHTML = '<div class="card" style="padding:0;overflow:hidden;"><table>' +
+    '<tr><th>Form</th><th>Created</th><th>Responses</th><th></th></tr>' +
+    forms.map(f => `
+      <tr>
+        <td><strong>${escapeHtml(f.form_name)}</strong></td>
+        <td class="mono" style="color:var(--ink-soft);">${new Date(f.created_at).toLocaleDateString()}</td>
+        <td class="mono">${f.response_count}</td>
+        <td style="text-align:right;white-space:nowrap;">
+          <button class="btn btn-accent" style="padding:6px 12px;font-size:13px;"
+                  onclick="copyLink('${f.form_id}', this)">Copy link</button>
+          <a href="/f/${f.form_id}" target="_blank" class="btn btn-secondary" style="padding:6px 12px;font-size:13px;">View form</a>
+          <a href="/dashboard?form=${f.form_id}" class="btn btn-secondary" style="padding:6px 12px;font-size:13px;">Dashboard</a>
+          <a href="/builder/${f.form_id}" class="btn btn-secondary" style="padding:6px 12px;font-size:13px;">Edit</a>
+        </td>
+      </tr>`).join('') +
+    '</table></div>';
+}
+
+// The share link is the product's distribution step: the customer pastes this
+// on their own site. Built from the live origin so it is correct on localhost
+// and on the deployed domain without a configured base URL to drift.
+async function copyLink(formId, btn){
+  const url = `${window.location.origin}/f/${formId}`;
+  const done = () => {
+    const original = btn.textContent;
+    btn.textContent = 'Copied';
+    setTimeout(() => { btn.textContent = original; }, 1600);
+    showToast('Form link copied — paste it on your site');
+  };
+  try {
+    // Only available on HTTPS and localhost; on plain HTTP it throws.
+    await navigator.clipboard.writeText(url);
+    done();
+  } catch(e) {
+    window.prompt('Copy this form link:', url);
+  }
+}
+function escapeHtml(s){ const d=document.createElement('div'); d.innerText=s; return d.innerHTML; }
+load();
+</script>
+{% endblock %}

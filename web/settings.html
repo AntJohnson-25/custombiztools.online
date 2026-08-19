@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="dark">
+<title>Settings — Custom Inquiries</title>
+<link rel="stylesheet" href="/static/css/app.css">
+<script src="https://unpkg.com/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
+<script crossorigin="anonymous"
+        data-clerk-publishable-key="pk_test_a25vd2luZy1wYW5nb2xpbi03ODcxLmNsZXJrLmFjY291bnRzLmRldiQ"
+        src="https://knowing-pangolin-7871.clerk.accounts.dev/npm/@clerk/clerk-js@latest/dist/clerk.browser.js"></script>
+<script src="/static/config.js"></script>
+<script src="/static/auth.js"></script>
+<script src="/static/ai.js"></script>
+</head>
+<body>
+
+<div id="clerk-sign-in" style="display:none;max-width:380px;margin:12vh auto 0;"></div>
+
+<div id="app" style="display:none;">
+  <div class="nav">
+    <div class="nav-inner">
+      <a href="/" class="nav-brand"><span class="dot"></span><span>Custom Inquiries</span></a>
+      <div class="nav-links" style="display:flex;align-items:center;gap:16px;">
+        <a href="/" class="nav-link">Forms</a>
+        <a href="/settings.html" class="nav-link active">Settings</a>
+        <div id="clerk-user-button"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="shell" style="padding-top:32px;padding-bottom:64px;max-width:640px;">
+    <h1 style="font-size:28px;margin:0 0 24px;">Settings</h1>
+
+    <div class="card">
+      <h3 style="margin:0 0 4px;font-size:18px;">AI provider</h3>
+      <p style="color:var(--ink-soft);font-size:14px;margin:0 0 18px;">
+        Your API key is stored only in this browser (localStorage) and is never
+        sent to us or to Supabase — it goes straight from your browser to the
+        provider you choose below when you analyse responses.
+      </p>
+
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:14px;">
+        <div>
+          <label>Provider</label>
+          <select id="provider" onchange="onProviderChange()">
+            <option value="openai">OpenAI</option>
+            <option value="anthropic">Anthropic</option>
+            <option value="openai_compatible">Other (OpenAI-compatible endpoint)</option>
+          </select>
+        </div>
+        <div>
+          <label>Model</label>
+          <select id="model-select" onchange="onModelChange()"></select>
+          <input type="text" id="model" placeholder="model id" style="display:none;margin-top:8px;">
+        </div>
+      </div>
+      <div id="base-url-wrap" style="display:none;margin-bottom:14px;">
+        <label>Base URL</label>
+        <input type="text" id="base-url" placeholder="e.g. https://your-endpoint/v1">
+      </div>
+      <div style="margin-bottom:16px;">
+        <label>API key</label>
+        <input type="password" id="api-key" placeholder="sk-...">
+      </div>
+
+      <div style="display:flex;gap:10px;align-items:center;">
+        <button class="btn btn-secondary" onclick="testConnection()">Test connection</button>
+        <button class="btn btn-accent" onclick="saveSettings()">Save</button>
+        <span id="test-result" style="font-size:13px;"></span>
+      </div>
+
+      <div id="current-config" style="margin-top:16px;font-size:13px;color:var(--ink-soft);"></div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+// Cheapest first: classifying one short comment is not a frontier-model task.
+const MODELS = {
+  openai: [
+    { id: 'gpt-4o-mini',   label: 'GPT-4o mini — cheapest, recommended' },
+    { id: 'gpt-4.1-mini',  label: 'GPT-4.1 mini' },
+    { id: 'gpt-4o',        label: 'GPT-4o' },
+    { id: 'gpt-4.1',       label: 'GPT-4.1 — most capable' },
+  ],
+  anthropic: [
+    { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5 — cheapest, recommended' },
+    { id: 'claude-sonnet-5',  label: 'Claude Sonnet 5 — balanced' },
+    { id: 'claude-opus-4-8',  label: 'Claude Opus 4.8' },
+    { id: 'claude-opus-5',    label: 'Claude Opus 5 — most capable' },
+  ],
+  openai_compatible: [],
+};
+
+function populateModels(provider, selected) {
+  const sel = document.getElementById('model-select');
+  const custom = document.getElementById('model');
+  const list = MODELS[provider] || [];
+
+  sel.innerHTML = '';
+  list.forEach(m => {
+    const opt = document.createElement('option');
+    opt.value = m.id;
+    opt.textContent = m.label;
+    sel.appendChild(opt);
+  });
+  const other = document.createElement('option');
+  other.value = '__custom__';
+  other.textContent = list.length ? 'Custom / newer model…' : 'Enter model name…';
+  sel.appendChild(other);
+
+  const isKnown = list.some(m => m.id === selected);
+  if (selected && isKnown) {
+    sel.value = selected;
+    custom.value = selected;
+    custom.style.display = 'none';
+  } else if (selected) {
+    sel.value = '__custom__';
+    custom.value = selected;
+    custom.style.display = '';
+  } else {
+    sel.selectedIndex = 0;
+    const isCustom = sel.value === '__custom__';
+    custom.value = isCustom ? '' : sel.value;
+    custom.style.display = isCustom ? '' : 'none';
+  }
+}
+
+function onModelChange() {
+  const sel = document.getElementById('model-select');
+  const custom = document.getElementById('model');
+  if (sel.value === '__custom__') {
+    custom.value = '';
+    custom.style.display = '';
+    custom.focus();
+  } else {
+    custom.value = sel.value;
+    custom.style.display = 'none';
+  }
+}
+
+function onProviderChange(model) {
+  const p = document.getElementById('provider').value;
+  document.getElementById('base-url-wrap').style.display = p === 'openai_compatible' ? 'block' : 'none';
+  populateModels(p, model || null);
+}
+
+function currentPayload() {
+  return {
+    provider: document.getElementById('provider').value,
+    model: document.getElementById('model').value.trim(),
+    apiKey: document.getElementById('api-key').value.trim(),
+    baseUrl: document.getElementById('base-url').value.trim() || null,
+  };
+}
+
+function loadSettings() {
+  const cfg = loadAISettings();
+  if (cfg) {
+    document.getElementById('provider').value = cfg.provider;
+    document.getElementById('base-url').value = cfg.baseUrl || '';
+    onProviderChange(cfg.model);
+    if (cfg.apiKey) document.getElementById('api-key').value = cfg.apiKey;
+    document.getElementById('current-config').textContent =
+      `Currently configured: ${cfg.provider} / ${cfg.model}`;
+  } else {
+    onProviderChange();
+  }
+}
+
+async function testConnection() {
+  const payload = currentPayload();
+  const resEl = document.getElementById('test-result');
+  resEl.textContent = 'Testing…'; resEl.style.color = 'var(--ink-soft)';
+  try {
+    await analyzeText(payload, "The staff were friendly but the wait was long.");
+    resEl.textContent = '✓ Connected'; resEl.style.color = 'var(--positive)';
+  } catch (e) {
+    resEl.textContent = '✗ ' + e.message; resEl.style.color = 'var(--negative)';
+  }
+}
+
+function saveSettings() {
+  const payload = currentPayload();
+  if (!payload.apiKey) { showToast('Enter an API key', true); return; }
+  if (!payload.model) { showToast('Enter or choose a model', true); return; }
+  saveAISettings(payload);
+  showToast('Settings saved');
+  loadSettings();
+}
+
+initApp({ onReady: async () => { loadSettings(); } });
+</script>
+</body>
+</html>

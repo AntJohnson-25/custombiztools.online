@@ -1,0 +1,319 @@
+{% extends "_base.html" %}
+{% block title %}Settings{% endblock %}
+{% block content %}
+<h1 style="font-size:28px;margin:0 0 24px;">Settings</h1>
+
+<div class="card" style="margin-bottom:20px;">
+  <h3 style="margin:0 0 4px;font-size:18px;">Header branding</h3>
+  <p style="color:var(--ink-soft);font-size:14px;margin:0 0 18px;">
+    Your logo appears in the header here and at the top of every feedback form your customers open.
+    Wide, transparent PNGs read best on a dark background. PNG, JPG, WEBP, GIF, or SVG, up to 2&nbsp;MB.
+  </p>
+
+  <div id="branding-panel">Loading&hellip;</div>
+  <input type="file" id="logo-input" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" style="display:none;">
+</div>
+
+<div class="card" style="margin-bottom:20px;">
+  <h3 style="margin:0 0 4px;font-size:18px;">AI provider</h3>
+  <p style="color:var(--ink-soft);font-size:14px;margin:0 0 18px;">
+    Your API key is stored locally, encrypted, and never leaves this device except in calls to the provider you choose below.
+    Feedback text is sent to that provider for analysis.
+  </p>
+
+  <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:14px;">
+    <div>
+      <label>Provider</label>
+      <select id="provider" onchange="onProviderChange()">
+        <option value="openai">OpenAI</option>
+        <option value="anthropic">Anthropic</option>
+        <option value="openai_compatible">Other (OpenAI-compatible endpoint)</option>
+      </select>
+    </div>
+    <div>
+      <label>Model</label>
+      <select id="model-select" onchange="onModelChange()"></select>
+      <input type="text" id="model" placeholder="model id" style="display:none;margin-top:8px;">
+    </div>
+  </div>
+  <div id="base-url-wrap" style="display:none;margin-bottom:14px;">
+    <label>Base URL</label>
+    <input type="text" id="base-url" placeholder="e.g. https://your-endpoint/v1">
+  </div>
+  <div style="margin-bottom:16px;">
+    <label>API key</label>
+    <input type="password" id="api-key" placeholder="sk-...">
+  </div>
+
+  <div style="display:flex;gap:10px;align-items:center;">
+    <button class="btn btn-secondary" onclick="testConnection()">Test connection</button>
+    <button class="btn btn-accent" onclick="saveSettings()">Save</button>
+    <span id="test-result" style="font-size:13px;"></span>
+  </div>
+
+  <div id="current-config" style="margin-top:16px;font-size:13px;color:var(--ink-soft);"></div>
+</div>
+
+<div class="card">
+  <h3 style="margin:0 0 4px;font-size:18px;">Local AI (offline mode)</h3>
+  <p style="color:var(--ink-soft);font-size:14px;margin:0 0 16px;">
+    Every cloud analysis is logged as training data for this install. Once you've collected enough
+    labeled examples, train a local model so future analysis can run fully offline &mdash; no API calls, no cost.
+  </p>
+  <div id="local-model-panel">Loading&hellip;</div>
+</div>
+
+<script>
+/* ------------------------------------------------------------ branding -- */
+function renderBranding(logoUrl){
+  const panel = document.getElementById('branding-panel');
+  if(logoUrl){
+    panel.innerHTML = `
+      <div class="logo-preview">
+        <div class="logo-preview-frame"><img src="${logoUrl}" alt="Your logo"></div>
+        <div style="flex:1;min-width:200px;">
+          <div style="font-size:13px;color:var(--ink-soft);margin-bottom:10px;">
+            This is how it sits on a dark header.
+          </div>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;">
+            <button class="btn btn-secondary" onclick="document.getElementById('logo-input').click()">Replace logo</button>
+            <button class="btn btn-danger" onclick="removeLogo()">Remove</button>
+          </div>
+        </div>
+      </div>`;
+  } else {
+    panel.innerHTML = `
+      <div class="dropzone" id="logo-dropzone" role="button" tabindex="0"
+           aria-label="Add a logo: drop an image here or press Enter to browse">
+        <div class="dropzone-title">Drop your logo here</div>
+        <div class="dropzone-hint">or click to browse</div>
+      </div>`;
+    wireDropzone();
+  }
+}
+
+function wireDropzone(){
+  const dz = document.getElementById('logo-dropzone');
+  if(!dz) return;
+  const input = document.getElementById('logo-input');
+  ['dragenter','dragover'].forEach(ev => dz.addEventListener(ev, e => {
+    e.preventDefault(); dz.classList.add('is-over');
+  }));
+  ['dragleave','dragend'].forEach(ev => dz.addEventListener(ev, () => dz.classList.remove('is-over')));
+  dz.addEventListener('drop', e => {
+    e.preventDefault();
+    dz.classList.remove('is-over');
+    if(e.dataTransfer.files.length) uploadLogo(e.dataTransfer.files[0]);
+  });
+  dz.addEventListener('click', () => input.click());
+  dz.addEventListener('keydown', e => {
+    if(e.key === 'Enter' || e.key === ' '){ e.preventDefault(); input.click(); }
+  });
+}
+
+// Dropping a file anywhere else on the page shouldn't navigate away from it.
+['dragover','drop'].forEach(ev => window.addEventListener(ev, e => e.preventDefault()));
+
+document.getElementById('logo-input').addEventListener('change', e => {
+  if(e.target.files.length) uploadLogo(e.target.files[0]);
+  e.target.value = '';
+});
+
+async function uploadLogo(file){
+  if(!file.type.startsWith('image/')){
+    showToast('That file isn\u2019t an image', true); return;
+  }
+  const body = new FormData();
+  body.append('file', file);
+  showToast('Uploading\u2026');
+  const res = await fetch('/api/branding/logo', { method:'POST', body });
+  const data = await res.json().catch(() => ({}));
+  if(!res.ok){
+    showToast(data.detail || 'Upload failed', true);
+    return;
+  }
+  renderBranding(data.logo_url);
+  applyNavLogo(data.logo_url);
+  showToast('Logo updated');
+}
+
+async function removeLogo(){
+  const res = await fetch('/api/branding/logo', { method:'DELETE' });
+  if(!res.ok){ showToast('Couldn\u2019t remove the logo', true); return; }
+  renderBranding(null);
+  applyNavLogo(null);
+  showToast('Logo removed');
+}
+
+async function loadBranding(){
+  const res = await fetch('/api/branding');
+  const data = await res.json();
+  renderBranding(data.logo_url);
+}
+
+/* ---------------------------------------------------------- ai config --- */
+// Cheapest first: classifying one short comment is not a frontier-model task,
+// and the small models are as accurate here as the large ones. "Custom" is the
+// escape hatch so a model released after this list was written still works
+// without a code change.
+const MODELS = {
+  openai: [
+    { id: 'gpt-4o-mini',   label: 'GPT-4o mini — cheapest, recommended' },
+    { id: 'gpt-4.1-mini',  label: 'GPT-4.1 mini' },
+    { id: 'gpt-4o',        label: 'GPT-4o' },
+    { id: 'gpt-4.1',       label: 'GPT-4.1 — most capable' },
+  ],
+  anthropic: [
+    { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5 — cheapest, recommended' },
+    { id: 'claude-sonnet-5',  label: 'Claude Sonnet 5 — balanced' },
+    { id: 'claude-opus-4-8',  label: 'Claude Opus 4.8' },
+    { id: 'claude-opus-5',    label: 'Claude Opus 5 — most capable' },
+  ],
+  // Ollama, Groq, OpenRouter, Azure — the model name depends entirely on the
+  // endpoint, so there is nothing sensible to preset.
+  openai_compatible: [],
+};
+
+function populateModels(provider, selected){
+  const sel = document.getElementById('model-select');
+  const custom = document.getElementById('model');
+  const list = MODELS[provider] || [];
+
+  sel.innerHTML = '';
+  list.forEach(m => {
+    const opt = document.createElement('option');
+    opt.value = m.id;
+    opt.textContent = m.label;
+    sel.appendChild(opt);
+  });
+  const other = document.createElement('option');
+  other.value = '__custom__';
+  other.textContent = list.length ? 'Custom / newer model…' : 'Enter model name…';
+  sel.appendChild(other);
+
+  const isKnown = list.some(m => m.id === selected);
+  if(selected && isKnown){
+    sel.value = selected;
+    custom.value = selected;
+    custom.style.display = 'none';
+  } else if(selected){
+    // A saved model we don't list (an older one, or a custom endpoint) —
+    // surface it in the text box rather than silently switching it.
+    sel.value = '__custom__';
+    custom.value = selected;
+    custom.style.display = '';
+  } else {
+    sel.selectedIndex = 0;
+    const isCustom = sel.value === '__custom__';
+    custom.value = isCustom ? '' : sel.value;
+    custom.style.display = isCustom ? '' : 'none';
+  }
+}
+
+function onModelChange(){
+  const sel = document.getElementById('model-select');
+  const custom = document.getElementById('model');
+  if(sel.value === '__custom__'){
+    custom.value = '';
+    custom.style.display = '';
+    custom.focus();
+  } else {
+    custom.value = sel.value;
+    custom.style.display = 'none';
+  }
+}
+
+async function loadSettings(){
+  const res = await fetch('/api/settings/ai');
+  const cfg = await res.json();
+  if(cfg.configured){
+    document.getElementById('provider').value = cfg.provider;
+    document.getElementById('base-url').value = cfg.base_url || '';
+    onProviderChange(cfg.model);
+    document.getElementById('current-config').textContent =
+      `Currently configured: ${cfg.provider} / ${cfg.model}`;
+  } else {
+    onProviderChange();
+  }
+}
+function onProviderChange(model){
+  const p = document.getElementById('provider').value;
+  document.getElementById('base-url-wrap').style.display = p === 'openai_compatible' ? 'block' : 'none';
+  populateModels(p, model || null);
+}
+function currentPayload(){
+  return {
+    provider: document.getElementById('provider').value,
+    model: document.getElementById('model').value.trim(),
+    api_key: document.getElementById('api-key').value.trim(),
+    base_url: document.getElementById('base-url').value.trim() || null,
+  };
+}
+async function testConnection(){
+  const payload = currentPayload();
+  const resEl = document.getElementById('test-result');
+  resEl.textContent = 'Testing\u2026'; resEl.style.color = 'var(--ink-soft)';
+  const res = await fetch('/api/settings/ai/test', {
+    method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)
+  });
+  const data = await res.json();
+  if(data.ok){ resEl.textContent = '\u2713 Connected'; resEl.style.color = 'var(--positive)'; }
+  else { resEl.textContent = '\u2717 ' + data.error; resEl.style.color = 'var(--negative)'; }
+}
+async function saveSettings(){
+  const payload = currentPayload();
+  if(!payload.api_key){ showToast('Enter an API key', true); return; }
+  const res = await fetch('/api/settings/ai', {
+    method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)
+  });
+  if(res.ok){ showToast('Settings saved'); loadSettings(); }
+  else { showToast('Failed to save', true); }
+}
+
+/* -------------------------------------------------------- local model --- */
+async function loadLocalModelPanel(){
+  const res = await fetch('/api/local-model/status');
+  const s = await res.json();
+  const panel = document.getElementById('local-model-panel');
+  const r = s.readiness;
+  const pct = Math.min(100, Math.round((r.min_class_count / r.recommended_per_class) * 100));
+  panel.innerHTML = `
+    <div style="display:flex;justify-content:space-between;font-size:13px;color:var(--ink-soft);margin-bottom:6px;">
+      <span>Training data collected (smallest category)</span>
+      <span class="mono">${r.min_class_count} / ${r.recommended_per_class}</span>
+    </div>
+    <div class="pulse" style="margin-bottom:14px;"><span class="seg-positive" style="width:${pct}%"></span></div>
+    <div style="font-size:13px;color:var(--ink-soft);margin-bottom:14px;">
+      Positive: ${r.counts.positive} &middot; Neutral: ${r.counts.neutral} &middot; Negative: ${r.counts.negative}
+      ${s.trained ? `<br>Last trained ${new Date(s.trained_at).toLocaleString()} — accuracy ${Math.round(s.accuracy*100)}% on held-out data (${s.example_count} examples)` : ''}
+    </div>
+    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+      <button class="btn btn-secondary" ${r.can_train ? '' : 'disabled'} onclick="trainLocal()">
+        ${s.trained ? 'Retrain local model' : 'Train local model'}
+      </button>
+      <label style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:500;color:var(--ink);margin:0;">
+        <input type="checkbox" id="hybrid-toggle" ${s.hybrid_enabled ? 'checked' : ''} ${s.trained ? '' : 'disabled'} onchange="toggleHybrid(this.checked)" style="width:auto;">
+        Use local model first, fall back to cloud when unsure
+      </label>
+    </div>
+    ${!r.can_train ? `<p style="font-size:12px;color:var(--ink-soft);margin-top:10px;">Need at least 10 examples per sentiment category before the first training run.</p>` : ''}
+  `;
+}
+async function trainLocal(){
+  showToast('Training\u2026');
+  const res = await fetch('/api/local-model/train', {method:'POST'});
+  const data = await res.json();
+  if(res.ok){ showToast(`Trained — ${Math.round(data.accuracy*100)}% accuracy`); }
+  else { showToast(data.detail || 'Training failed', true); }
+  loadLocalModelPanel();
+}
+async function toggleHybrid(enabled){
+  await fetch(`/api/local-model/hybrid?enabled=${enabled}`, {method:'POST'});
+  showToast(enabled ? 'Local-first mode enabled' : 'Local-first mode disabled');
+}
+
+loadBranding();
+loadSettings();
+loadLocalModelPanel();
+</script>
+{% endblock %}

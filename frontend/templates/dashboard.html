@@ -1,0 +1,622 @@
+{% extends "_base.html" %}
+{% block title %}Dashboard{% endblock %}
+{% block body_class %}wide{% endblock %}
+{% block head %}
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+{% endblock %}
+{% block content %}
+<div style="display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:24px;flex-wrap:wrap;gap:12px;">
+  <div>
+    <h1 id="form-title" style="font-size:28px;margin:0 0 6px;">Dashboard</h1>
+    <p style="color:var(--ink-soft);margin:0;" id="form-sub"></p>
+  </div>
+  <div style="display:flex;gap:10px;">
+    <select id="form-select" onchange="switchForm(this.value)" style="width:auto;"></select>
+    <button class="btn btn-secondary" onclick="resetLayout()" title="Put every panel back in the default dashboard grid">Reset layout</button>
+    <a id="export-link" class="btn btn-secondary" href="#">Export PDF</a>
+  </div>
+</div>
+
+<div id="setup-banner"></div>
+<div id="dash-content"></div>
+<div id="panel-detail"></div>
+
+<script>
+// Dark-theme defaults for Chart.js — otherwise axis labels and grid lines
+// render near-black on a near-black card.
+Chart.defaults.color = '#98A19B';
+Chart.defaults.borderColor = 'rgba(233,236,233,.07)';
+Chart.defaults.font.family = "'Inter', system-ui, sans-serif";
+
+// Sentiment is a diverging scale: two opposed poles with a neutral midpoint.
+// The neutral was #8B9490 — a green-cast gray measuring only ΔE 9.8 from the
+// positive green under normal vision (3.3 under deuteranopia), below the 15
+// floor. #6B7280 measures 17.7. Verified with the palette validator, not by eye.
+const CHART_POSITIVE = '#4FB08F';
+const CHART_NEUTRAL  = '#6B7280';
+const CHART_NEGATIVE = '#E07A62';
+
+// Topics are not sentiment. Painting them in the positive green implied every
+// topic was good news; blue is a plain "count" hue that carries no verdict.
+const CHART_TOPIC = '#3987E5';
+
+const params = new URLSearchParams(window.location.search);
+let currentForm = params.get('form') || '';
+
+/* ===================================================== layout engine === */
+/* x and w are percentages of the canvas width so the layout survives a
+   window resize; y and h are pixels. Panels are free-floating — they may
+   overlap, which is the point of a free layout. "Reset layout" restores
+   DEFAULT_LAYOUT, which is the tidy grid the dashboard shipped with.     */
+
+// v3: three rows, to make room for the actions panel. Bumping the key retires
+// layouts saved against the two-row v2 defaults, which had nowhere to put it.
+const LAYOUT_KEY = 'sentiment-dash-layout-v3';
+const GRID = 1;        // percent/px snap increment — fine enough to feel free
+const MIN_W = 10;      // percent
+const MIN_H = 84;      // px
+
+// Row 1: the four KPIs and the sentiment mix — the glance. Row 2: what to do
+// about it, beside the two charts that justify it. Row 3: the raw responses,
+// the only panel that expects to be scrolled and so the only one below the
+// fold. Widths are percentages, so this holds at any monitor size.
+const DEFAULT_LAYOUT = {
+  stat_responses: { x:  0, y:   0, w: 15, h: 104 },
+  stat_positive:  { x: 15, y:   0, w: 15, h: 104 },
+  stat_negative:  { x: 30, y:   0, w: 15, h: 104 },
+  stat_pending:   { x: 45, y:   0, w: 15, h: 104 },
+  mix:            { x: 60, y:   0, w: 40, h: 104 },
+  // Row 2 is sized for the actions panel, not the charts: three grounded
+  // recommendations run ~180px each, and the panel scrolls past that rather
+  // than growing the row to a height nothing else needs.
+  actions:        { x:  0, y: 104, w: 38, h: 420 },
+  trend:          { x: 38, y: 104, w: 34, h: 420 },
+  topics:         { x: 72, y: 104, w: 28, h: 420 },
+  responses:      { x:  0, y: 524, w: 100, h: 300 },
+};
+
+let layout = loadLayout();
+
+function loadLayout(){
+  try {
+    const saved = JSON.parse(localStorage.getItem(LAYOUT_KEY) || 'null');
+    if(saved && typeof saved === 'object'){
+      // Merge over defaults so a panel added in a later version still
+      // appears instead of landing at 0,0 with no size.
+      const merged = {};
+      for(const id of Object.keys(DEFAULT_LAYOUT)){
+        merged[id] = Object.assign({}, DEFAULT_LAYOUT[id], saved[id] || {});
+      }
+      return merged;
+    }
+  } catch(e){ /* corrupt entry — fall through to defaults */ }
+  return structuredClone(DEFAULT_LAYOUT);
+}
+
+function saveLayout(){
+  try { localStorage.setItem(LAYOUT_KEY, JSON.stringify(layout)); }
+  catch(e){ /* private mode / quota — layout just won't persist */ }
+}
+
+function resetLayout(){
+  layout = structuredClone(DEFAULT_LAYOUT);
+  saveLayout();
+  applyLayout();
+  showToast('Layout reset to the default dashboard');
+}
+
+const snap = (v) => Math.round(v / GRID) * GRID;
+
+function applyLayout(){
+  const canvas = document.getElementById('dash-canvas');
+  if(!canvas) return;
+  let bottom = 0;
+  for(const [id, g] of Object.entries(layout)){
+    const el = canvas.querySelector(`[data-panel="${id}"]`);
+    if(!el) continue;
+    el.style.left   = g.x + '%';
+    el.style.width  = g.w + '%';
+    el.style.top    = g.y + 'px';
+    el.style.height = g.h + 'px';
+    bottom = Math.max(bottom, g.y + g.h);
+  }
+  canvas.style.height = (bottom + 24) + 'px';
+  resizeCharts();
+}
+
+function resizeCharts(){
+  // Chart.js only reflows on window resize by default; panel resizes need
+  // an explicit nudge or the canvas keeps its old pixel size.
+  if(trendChart) trendChart.resize();
+  if(topicChart) topicChart.resize();
+}
+
+function wirePanel(el){
+  const id = el.dataset.panel;
+  const canvas = document.getElementById('dash-canvas');
+  const inner = el.querySelector('.panel-inner');
+
+  // A drag that starts on the panel head also ends with a click event on the
+  // panel. Without this flag, every reposition would also toggle the selection.
+  let suppressClick = false;
+
+  const begin = (e, mode) => {
+    if(e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    const startX = e.clientX, startY = e.clientY;
+    const start = Object.assign({}, layout[id]);
+    const canvasW = canvas.clientWidth;
+    el.classList.add(mode === 'move' ? 'is-dragging' : 'is-resizing');
+    el.setPointerCapture(e.pointerId);
+
+    const onMove = (ev) => {
+      const dxPct = ((ev.clientX - startX) / canvasW) * 100;
+      const dyPx  = ev.clientY - startY;
+      const g = layout[id];
+
+      // 4px of slop: a click rarely lands on the exact pixel it started from.
+      if(Math.abs(ev.clientX - startX) > 4 || Math.abs(ev.clientY - startY) > 4){
+        suppressClick = true;
+      }
+
+      if(mode === 'move'){
+        g.x = snap(start.x + dxPct);
+        g.y = snap(start.y + dyPx);
+      } else {
+        if(mode.includes('e')) g.w = Math.max(MIN_W, snap(start.w + dxPct));
+        if(mode.includes('s')) g.h = Math.max(MIN_H, snap(start.h + dyPx));
+        if(mode.includes('w')){
+          const w = Math.max(MIN_W, snap(start.w - dxPct));
+          g.x = snap(start.x + (start.w - w));
+          g.w = w;
+        }
+        if(mode.includes('n')){
+          const h = Math.max(MIN_H, snap(start.h - dyPx));
+          g.y = snap(start.y + (start.h - h));
+          g.h = h;
+        }
+      }
+      // Keep panels on the canvas — a panel dragged off-screen is
+      // unrecoverable without hitting Reset.
+      g.x = Math.min(Math.max(0, g.x), 100 - g.w);
+      g.y = Math.max(0, g.y);
+      applyLayout();
+    };
+
+    const onUp = (ev) => {
+      el.releasePointerCapture(ev.pointerId);
+      el.removeEventListener('pointermove', onMove);
+      el.removeEventListener('pointerup', onUp);
+      el.classList.remove('is-dragging', 'is-resizing');
+      saveLayout();
+      resizeCharts();
+    };
+
+    el.addEventListener('pointermove', onMove);
+    el.addEventListener('pointerup', onUp);
+  };
+
+  el.querySelector('.panel-head').addEventListener('pointerdown', e => begin(e, 'move'));
+  el.querySelectorAll('.rz').forEach(h =>
+    h.addEventListener('pointerdown', e => begin(e, h.dataset.dir))
+  );
+
+  // Select on click anywhere in the card. Buttons inside a panel (Re-analyze,
+  // Generate) do their own thing — selecting on top of that would be noise.
+  inner.addEventListener('click', (e) => {
+    if(suppressClick){ suppressClick = false; return; }
+    if(e.target.closest('button, a, input, select')) return;
+    selectPanel(id);
+  });
+  inner.addEventListener('keydown', (e) => {
+    if(e.key === 'Enter' || e.key === ' '){
+      if(e.target.closest('button, a, input, select')) return;
+      e.preventDefault();
+      selectPanel(id);
+    }
+  });
+}
+
+const HANDLES = ['n','s','e','w','nw','ne','sw','se']
+  .map(d => `<div class="rz rz-${d}" data-dir="${d}"></div>`).join('');
+
+function panel(id, title, body, scrolls){
+  return `
+    <div class="panel" data-panel="${id}">
+      <div class="card panel-inner" tabindex="0" aria-label="${title} — select to see the figures behind it">
+        <div class="panel-head">
+          <span class="stat-label">${title}</span>
+          <span class="grip" aria-hidden="true">⠿</span>
+        </div>
+        <div class="panel-body${scrolls ? ' scrolls' : ''}">${body}</div>
+      </div>
+      ${HANDLES}
+    </div>`;
+}
+
+/* ================================================== panel selection === */
+/* Every panel shows a summary; selecting one opens the rows underneath it.
+   The KPI cards especially — "23% negative" is a number you want to be able
+   to click through to the actual complaints.                              */
+
+let selectedPanel = null;
+
+function selectPanel(id){
+  // Second click on the same panel closes it — no separate dismiss control.
+  selectedPanel = (selectedPanel === id) ? null : id;
+  document.querySelectorAll('#dash-canvas .panel').forEach(p =>
+    p.classList.toggle('is-selected', p.dataset.panel === selectedPanel)
+  );
+  renderDetail();
+}
+
+const DETAIL_TITLES = {
+  stat_responses: 'Responses, day by day',
+  stat_positive:  'Every positive response',
+  stat_negative:  'Every negative response',
+  stat_pending:   'Analysis queue',
+  mix:            'Sentiment mix, counted',
+  actions:        'What the recommendations were built from',
+  trend:          'Sentiment trend, counted',
+  topics:         'Topics, counted',
+  responses:      'All recent responses',
+};
+
+function detailTable(headers, rows){
+  if(!rows.length) return `<p style="color:var(--ink-soft);font-size:13px;margin:0;">Nothing here yet.</p>`;
+  return `<table>
+    <tr>${headers.map(h => `<th>${h}</th>`).join('')}</tr>
+    ${rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}
+  </table>`;
+}
+
+function responseRows(filter){
+  return dashData.responses
+    .filter(filter)
+    .map(r => [
+      escapeHtml((r.text || '').slice(0, 400)),
+      r.emotion ? escapeHtml(r.emotion) : '—',
+      r.confidence != null ? Math.round(r.confidence * 100) + '%' : '—',
+      new Date(r.timestamp).toLocaleString(),
+    ]);
+}
+
+function detailBody(id){
+  const d = dashData;
+  const c = d.sentiment_counts;
+  const scored = c.positive + c.neutral + c.negative;
+  const share = (n) => scored ? Math.round(n / scored * 100) + '%' : '0%';
+  const bySentiment = (s) => detailTable(
+    ['Response', 'Emotion', 'Confidence', 'Received'],
+    responseRows(r => r.sentiment === s && r.status === 'complete')
+  );
+
+  switch(id){
+    case 'stat_responses':
+      return detailTable(['Date', 'Analysed that day'],
+        d.trend.map(t => [t.date, t.positive + t.neutral + t.negative]));
+
+    case 'stat_positive': return bySentiment('positive');
+    case 'stat_negative': return bySentiment('negative');
+
+    case 'stat_pending':
+      return detailTable(['Response', 'Status', 'Detail'],
+        d.responses.filter(r => r.status === 'pending' || r.status === 'failed')
+          .map(r => [
+            escapeHtml((r.text || '').slice(0, 400)),
+            r.status === 'pending' ? 'Analyzing…' : 'Failed',
+            escapeHtml(r.error || '—'),
+          ]));
+
+    case 'mix':
+      return detailTable(['Sentiment', 'Responses', 'Share of analysed'], [
+        ['Positive', c.positive, share(c.positive)],
+        ['Neutral',  c.neutral,  share(c.neutral)],
+        ['Negative', c.negative, share(c.negative)],
+        ['Failed',   d.failed,   '—'],
+        ['Awaiting analysis', d.pending, '—'],
+      ]);
+
+    case 'trend':
+      return detailTable(['Date', 'Positive', 'Neutral', 'Negative', 'Total'],
+        d.trend.map(t => [t.date, t.positive, t.neutral, t.negative,
+                          t.positive + t.neutral + t.negative]));
+
+    case 'topics': {
+      const topics = Object.entries(d.topic_counts);
+      const mentions = topics.reduce((a, [, n]) => a + n, 0);
+      return detailTable(['Topic', 'Mentions', 'Share of mentions'],
+        topics.map(([t, n]) => [escapeHtml(t), n,
+                                mentions ? Math.round(n / mentions * 100) + '%' : '0%']));
+    }
+
+    case 'responses':
+      return detailTable(['Response', 'Sentiment', 'Emotion', 'Received'],
+        d.responses.map(r => [
+          escapeHtml(r.text || ''),
+          r.sentiment ? escapeHtml(r.sentiment) : '—',
+          r.emotion ? escapeHtml(r.emotion) : '—',
+          new Date(r.timestamp).toLocaleString(),
+        ]));
+
+    case 'actions': {
+      const emotions = Object.entries(d.emotion_counts).sort((a, b) => b[1] - a[1]);
+      return detailTable(['Input', 'Value'], [
+        ['Responses analysed', scored],
+        ['Positive / neutral / negative', `${c.positive} / ${c.neutral} / ${c.negative}`],
+        ['Topics supplied', Object.keys(d.topic_counts).length],
+        ['Emotions supplied', emotions.map(([e, n]) => `${escapeHtml(e)} (${n})`).join(', ') || '—'],
+        ['Verbatims supplied', `up to 14, negatives first`],
+      ]);
+    }
+  }
+  return '';
+}
+
+function renderDetail(){
+  const el = document.getElementById('panel-detail');
+  if(!el) return;
+  if(!selectedPanel || !dashData){ el.innerHTML = ''; return; }
+  el.innerHTML = `
+    <div class="panel-detail">
+      <div class="panel-detail-head">
+        <span class="panel-detail-title">${DETAIL_TITLES[selectedPanel] || 'Detail'}</span>
+        <span class="panel-detail-hint">Click the card again to close</span>
+      </div>
+      <div class="panel-detail-body">${detailBody(selectedPanel)}</div>
+    </div>`;
+}
+
+/* ======================================================= data loading === */
+
+async function loadFormsDropdown(){
+  const res = await fetch('/api/forms');
+  const forms = await res.json();
+  const sel = document.getElementById('form-select');
+  sel.innerHTML = forms.map(f => `<option value="${f.form_id}">${escapeHtml(f.form_name)}</option>`).join('');
+  if(!currentForm && forms.length) currentForm = forms[0].form_id;
+  if(currentForm) sel.value = currentForm;
+  if(currentForm) loadDashboard(currentForm);
+  else document.getElementById('dash-content').innerHTML = `<div class="card empty-state"><h3>No forms yet</h3><p>Create a form first to see insights here.</p></div>`;
+}
+function switchForm(id){
+  currentForm = id;
+  // Recommendations and the open drawer belong to the form that produced them.
+  recommendations = null;
+  selectedPanel = null;
+  window.history.replaceState({}, '', `/dashboard?form=${id}`);
+  loadDashboard(id);
+}
+
+// Analysis needs a provider. Without one every row fails identically, so say
+// so once at the top rather than leaving the user to guess from the table.
+async function checkProvider(){
+  const banner = document.getElementById('setup-banner');
+  try {
+    const cfg = await (await fetch('/api/settings/ai')).json();
+    banner.innerHTML = cfg.configured ? '' : `
+      <div class="banner banner-warn">
+        <span><strong>No AI provider configured.</strong>
+        Responses are being collected, but nothing can be analyzed until you add an API key.</span>
+        <a class="btn btn-accent" href="/settings" style="padding:6px 14px;font-size:13px;">Open Settings</a>
+      </div>`;
+  } catch(e){ banner.innerHTML = ''; }
+}
+
+let trendChart, topicChart;
+let dashData = null;
+
+/* ===================================================== recommendations === */
+/* One paid API call per press, so it runs on demand rather than on every
+   dashboard load. Results live for the life of the page — a refresh re-asks. */
+
+let recommendations = null;
+
+function actionsBody(){
+  if(recommendations === 'loading'){
+    return `<p style="color:var(--ink-soft);font-size:13px;margin:0;">Reading the numbers…</p>`;
+  }
+  if(Array.isArray(recommendations) && recommendations.length){
+    return recommendations.map((r, i) => `
+      <div class="rec">
+        <div class="rec-action"><span class="rec-rank">${i + 1}</span>${escapeHtml(r.action)}</div>
+        <div class="rec-line"><b>Because</b> ${escapeHtml(r.evidence)}</div>
+        <div class="rec-line"><b>Measure</b> ${escapeHtml(r.measure)}</div>
+      </div>`).join('') +
+      `<button class="btn btn-secondary" style="margin-top:12px;padding:6px 14px;font-size:13px;"
+               onclick="generateActions()">Regenerate</button>`;
+  }
+  return `
+    <p style="color:var(--ink-soft);font-size:13px;margin:0 0 12px;line-height:1.5;">
+      Three specific things to do about this feedback, each tied to a figure or a
+      quote from it. Uses the AI provider set in Settings.
+    </p>
+    <button class="btn btn-accent" onclick="generateActions()">Generate 3 actions</button>`;
+}
+
+function paintActions(){
+  const el = document.getElementById('actions-body');
+  if(el) el.innerHTML = actionsBody();
+}
+
+async function generateActions(){
+  recommendations = 'loading';
+  paintActions();
+  let data = {};
+  try {
+    const res = await fetch(`/api/dashboard/${currentForm}/actions`, {method:'POST'});
+    data = await res.json().catch(() => ({}));
+    if(!res.ok) throw new Error(data.detail || 'Could not generate recommendations');
+  } catch(e){
+    recommendations = null;
+    paintActions();
+    showToast(e.message, true);
+    return;
+  }
+  recommendations = data.recommendations || [];
+  paintActions();
+  if(!recommendations.length) showToast('The provider returned nothing to act on', true);
+}
+
+async function loadDashboard(formId){
+  const res = await fetch(`/api/dashboard/${formId}`);
+  const d = await res.json();
+  dashData = d;
+  document.getElementById('form-title').textContent = d.form_name;
+  const answerNote = d.total_answers && d.total_answers !== d.total_responses ? ` · ${d.total_answers} answers` : '';
+  document.getElementById('form-sub').textContent = `${d.total_responses} responses collected${answerNote}`;
+  document.getElementById('export-link').href = `/api/forms/${formId}/export/pdf`;
+
+  const total = d.sentiment_counts.positive + d.sentiment_counts.neutral + d.sentiment_counts.negative;
+  const pct = (n) => total ? Math.round(n/total*100) : 0;
+
+  // The panel header already names the metric, so the body is just the
+  // figure — a second label underneath is what overflowed the KPI cards.
+  const statBody = (num, color) =>
+    `<div class="stat-num"${color ? ` style="color:${color};"` : ''}>${num}</div>`;
+
+  document.getElementById('dash-content').innerHTML = `
+    <div class="dash-canvas" id="dash-canvas">
+      ${panel('stat_responses', 'Responses', statBody(d.total_responses))}
+      ${panel('stat_positive',  'Positive',  statBody(pct(d.sentiment_counts.positive) + '%', 'var(--positive)'))}
+      ${panel('stat_negative',  'Negative',  statBody(pct(d.sentiment_counts.negative) + '%', 'var(--negative)'))}
+      ${panel('stat_pending',   'Analyzing', statBody(d.pending))}
+
+      ${panel('mix', 'Sentiment mix', `
+        <div class="pulse-track">
+          <div class="pulse" style="flex:1;">
+            <span class="seg-positive" style="width:${pct(d.sentiment_counts.positive)}%"></span>
+            <span class="seg-neutral"  style="width:${pct(d.sentiment_counts.neutral)}%"></span>
+            <span class="seg-negative" style="width:${pct(d.sentiment_counts.negative)}%"></span>
+          </div>
+        </div>
+        <div style="display:flex;gap:16px;margin-top:10px;font-size:13px;color:var(--ink-soft);flex-wrap:wrap;">
+          <span>● Positive ${d.sentiment_counts.positive}</span>
+          <span>● Neutral ${d.sentiment_counts.neutral}</span>
+          <span>● Negative ${d.sentiment_counts.negative}</span>
+          ${d.failed ? `<span style="color:var(--negative);">● Failed ${d.failed}</span>` : ''}
+        </div>`)}
+
+      ${panel('actions', 'What to do about it', `<div id="actions-body">${actionsBody()}</div>`, true)}
+
+      ${panel('trend',  'Sentiment trend', `<canvas id="trendCanvas"></canvas>`)}
+      ${panel('topics', 'Top topics',      `<canvas id="topicCanvas"></canvas>`)}
+
+      ${panel('responses', 'Recent responses', `
+        <table>
+          <tr><th>Response</th><th>Sentiment</th><th>Status</th><th></th></tr>
+          ${d.responses.map(r => `
+            <tr>
+              <td>${escapeHtml((r.text||'').slice(0,160))}</td>
+              <td>${sentimentPill(r.sentiment, r.status, r.emotion)}</td>
+              <td>${statusPill(r.status, r.error)}</td>
+              <td><button class="btn btn-secondary" style="padding:4px 9px;font-size:12px;white-space:nowrap;" onclick="reanalyze('${r.response_id}')">Re-analyze</button></td>
+            </tr>`).join('')}
+        </table>`, true)}
+    </div>`;
+
+  document.querySelectorAll('#dash-canvas .panel').forEach(wirePanel);
+  applyLayout();
+
+  // The markup was just rebuilt — restore the selection and its drawer, so a
+  // re-analyze poll doesn't collapse the panel the user is reading.
+  document.querySelectorAll('#dash-canvas .panel').forEach(p =>
+    p.classList.toggle('is-selected', p.dataset.panel === selectedPanel)
+  );
+  renderDetail();
+
+  if(trendChart) trendChart.destroy();
+  if(topicChart) topicChart.destroy();
+
+  // maintainAspectRatio:false lets the canvas fill whatever height the user
+  // drags the panel to, instead of forcing a fixed ratio.
+  const fill = { responsive:true, maintainAspectRatio:false };
+
+  // Stacked columns, not three lines. Three overlapping lines make the reader
+  // match colours to a legend and mentally compare slopes; a stacked column
+  // answers "how many came in that day, and what was the mood" in one look —
+  // and it still reads correctly on the one or two days of data a new form has,
+  // where a line chart is just an empty grid. The 2px segment gap is the
+  // secondary encoding the green/coral pair needs (CVD ΔE 7.0, warn band).
+  trendChart = new Chart(document.getElementById('trendCanvas'), {
+    type: 'bar',
+    data: {
+      labels: d.trend.map(t=>t.date),
+      datasets: [
+        {label:'Positive', data:d.trend.map(t=>t.positive), backgroundColor:CHART_POSITIVE},
+        {label:'Neutral',  data:d.trend.map(t=>t.neutral),  backgroundColor:CHART_NEUTRAL},
+        {label:'Negative', data:d.trend.map(t=>t.negative), backgroundColor:CHART_NEGATIVE},
+      ].map(ds => Object.assign(ds, {
+        borderRadius:3, borderWidth:2, borderColor:'transparent', borderSkipped:false,
+      }))
+    },
+    options: Object.assign({}, fill, {
+      plugins:{legend:{position:'bottom', labels:{boxWidth:10,font:{size:11}}}},
+      scales:{
+        x:{stacked:true, grid:{display:false}},
+        y:{stacked:true, beginAtZero:true, ticks:{stepSize:1}},
+      }
+    })
+  });
+
+  const topics = Object.entries(d.topic_counts);
+  topicChart = new Chart(document.getElementById('topicCanvas'), {
+    type: 'bar',
+    // One series, one colour — never a darker-where-bigger ramp, which would
+    // just re-encode bar length as hue. No legend: the panel title names it.
+    data: { labels: topics.map(t=>t[0]), datasets:[{ label:'Mentions', data: topics.map(t=>t[1]), backgroundColor:CHART_TOPIC, borderRadius:3 }] },
+    options: Object.assign({}, fill, {
+      indexAxis:'y', plugins:{legend:{display:false}},
+      scales:{x:{beginAtZero:true, ticks:{stepSize:1}}, y:{grid:{display:false}}}
+    })
+  });
+}
+
+// Emotion rides under the sentiment pill rather than in its own column —
+// the responses panel shares a row now, and five columns didn't fit.
+function sentimentPill(s, status, emotion){
+  if(status !== 'complete') return '<span class="pill pill-pending">—</span>';
+  const cls = s === 'positive' ? 'pill-positive' : s === 'negative' ? 'pill-negative' : 'pill-neutral';
+  const sub = emotion
+    ? `<div class="mono" style="font-size:11px;color:var(--ink-faint);margin-top:4px;">${escapeHtml(emotion)}</div>`
+    : '';
+  return `<span class="pill ${cls}">${s}</span>${sub}`;
+}
+function statusPill(status, error){
+  if(status === 'pending')  return '<span class="pill pill-pending">Analyzing…</span>';
+  if(status === 'complete') return '<span class="pill pill-positive">Done</span>';
+  if(status === 'failed'){
+    const why = error || 'Analysis failed';
+    return `<span class="pill pill-failed" title="${escapeHtml(why)}" style="cursor:help;">Failed</span>
+            <div style="font-size:11px;color:var(--ink-faint);margin-top:4px;max-width:220px;">${escapeHtml(why.slice(0,90))}</div>`;
+  }
+  return '<span class="pill pill-neutral">—</span>';
+}
+
+async function reanalyze(id){
+  const res = await fetch(`/api/responses/${id}/reanalyze`, {method:'POST'});
+  if(!res.ok){ showToast('Could not queue re-analysis', true); return; }
+  showToast('Re-analysis queued…');
+  // Re-analysis is async: the row stays "Analyzing…" until the worker
+  // finishes. Poll a few times so the result appears without a manual
+  // refresh, instead of a single optimistic reload that lands too early.
+  let tries = 0;
+  const poll = setInterval(async () => {
+    tries++;
+    await loadDashboard(currentForm);
+    const still = document.querySelector('.pill-pending');
+    if(!still || tries >= 5) clearInterval(poll);
+  }, 2000);
+}
+
+function escapeHtml(s){ const d=document.createElement('div'); d.innerText=s==null?'':s; return d.innerHTML; }
+
+// Percent-based widths reflow on their own, but the charts need telling.
+window.addEventListener('resize', resizeCharts);
+
+checkProvider();
+loadFormsDropdown();
+</script>
+{% endblock %}

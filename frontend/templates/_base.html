@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="dark">
+<title>{% block title %}Custom Inquiries{% endblock %}</title>
+<link rel="stylesheet" href="/static/css/app.css?v={{ css_v }}">
+{% block head %}{% endblock %}
+</head>
+<body class="{% block body_class %}{% endblock %}">
+{% block nav %}
+<div class="nav">
+  <div class="nav-inner">
+    <a href="/" class="nav-brand" id="nav-brand">
+      {% if logo_url %}
+        <img src="{{ logo_url }}" alt="" class="brand-logo">
+        <span class="brand-divider"></span>
+        <span class="brand-wordmark">Custom Inquiries</span>
+      {% else %}
+        <span class="dot"></span>
+        <span>Custom Inquiries</span>
+      {% endif %}
+    </a>
+    <div class="nav-links">
+      <a href="/" class="nav-link" data-path="/">Forms</a>
+      <a href="/settings" class="nav-link" data-path="/settings">Settings</a>
+      <a href="#" class="nav-link" onclick="signOut(event)">Sign out</a>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+<div class="shell" style="padding-top:32px;padding-bottom:64px;">
+{% block content %}{% endblock %}
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+// mark active nav link
+document.querySelectorAll('.nav-link').forEach(a=>{
+  if(a.dataset.path === window.location.pathname) a.classList.add('active');
+});
+async function signOut(e){
+  e.preventDefault();
+  await fetch('/api/signout', {method:'POST'});
+  window.location.href = '/signin';
+}
+function showToast(msg, isError){
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.style.borderColor = isError ? '#E07A62' : '';
+  t.style.color = isError ? '#E07A62' : '';
+  t.classList.add('show');
+  setTimeout(()=>t.classList.remove('show'), 3000);
+}
+// Repaint the nav logo in place after an upload or removal on /settings,
+// so the result is visible without a reload.
+function applyNavLogo(url){
+  const brand = document.getElementById('nav-brand');
+  if(!brand) return;
+  brand.innerHTML = url
+    ? `<img src="${url}" alt="" class="brand-logo">
+       <span class="brand-divider"></span>
+       <span class="brand-wordmark">Custom Inquiries</span>`
+    : `<span class="dot"></span><span>Custom Inquiries</span>`;
+}
+</script>
+{% block scripts %}{% endblock %}
+</body>
+</html>

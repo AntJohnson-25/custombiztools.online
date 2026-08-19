@@ -1,0 +1,438 @@
+{% extends "_base.html" %}
+{% block title %}Form builder{% endblock %}
+{% block content %}
+<div style="display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:20px;flex-wrap:wrap;gap:12px;">
+  <div>
+    <h1 style="font-size:28px;margin:0 0 6px;">{% if form_id %}Edit form{% else %}New form{% endif %}</h1>
+    <p style="color:var(--ink-soft);margin:0;">Write the questions, then design how it looks to your customers.</p>
+  </div>
+  <div style="display:flex;gap:10px;">
+    {% if form_id %}<a href="/f/{{ form_id }}" target="_blank" class="btn btn-secondary">Open live form</a>{% endif %}
+    <a href="/" class="btn btn-secondary">Done</a>
+    <button class="btn btn-accent" onclick="saveForm()">Save form</button>
+  </div>
+</div>
+
+<div class="tabs" role="tablist">
+  <button class="tab is-active" role="tab" data-tab="questions" onclick="switchTab('questions')">Questions</button>
+  <button class="tab" role="tab" data-tab="design" onclick="switchTab('design')">Design</button>
+</div>
+
+<!-- ------------------------------------------------------------ questions -->
+<section data-panel="questions">
+  <div class="card" style="margin-bottom:20px;">
+    <label>Form name</label>
+    <input type="text" id="form-name" placeholder="e.g. Spring Campaign Feedback">
+  </div>
+
+  <div id="questions"></div>
+
+  <button class="btn btn-secondary" onclick="addQuestion()">+ Add question</button>
+</section>
+
+<!-- --------------------------------------------------------------- design -->
+<section data-panel="design" hidden>
+  <div class="design-grid">
+    <div>
+      <div class="card" style="margin-bottom:16px;">
+        <h3 style="margin:0 0 16px;font-size:17px;">Look</h3>
+
+        <label>Theme</label>
+        <div class="seg-control" style="margin-bottom:18px;">
+          <button type="button" class="seg is-active" data-theme="dark" onclick="setTheme('dark')">Dark</button>
+          <button type="button" class="seg" data-theme="light" onclick="setTheme('light')">Light</button>
+        </div>
+
+        <label for="d-accent">Brand colour</label>
+        <div class="color-row" style="margin-bottom:6px;">
+          <input type="color" id="d-accent" value="#4FB08F" oninput="onAccentInput(this.value)">
+          <input type="text" id="d-accent-hex" class="mono" value="#4FB08F" maxlength="7" oninput="onAccentInput(this.value)">
+        </div>
+        <p class="field-hint">Used for buttons, focus rings, and selected answers.</p>
+
+        <div class="swatches" id="swatches"></div>
+      </div>
+
+      <div class="card" style="margin-bottom:16px;">
+        <h3 style="margin:0 0 4px;font-size:17px;">Images</h3>
+        <p class="field-hint" style="margin-bottom:16px;">
+          A cover sits above everything as the campaign banner. The logo sits under it.
+        </p>
+        <div id="asset-cover"></div>
+        <div style="height:14px;"></div>
+        <div id="asset-logo"></div>
+        <input type="file" id="asset-input" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" style="display:none;">
+      </div>
+
+      <div class="card">
+        <h3 style="margin:0 0 16px;font-size:17px;">Words</h3>
+        <label for="d-headline">Headline</label>
+        <input type="text" id="d-headline" maxlength="120" placeholder="Defaults to the form name" oninput="renderPreview()">
+        <div style="height:14px;"></div>
+        <label for="d-intro">Intro</label>
+        <textarea id="d-intro" rows="2" maxlength="400" oninput="renderPreview()"></textarea>
+        <div style="height:14px;"></div>
+        <label for="d-thanks-title">Thank-you heading</label>
+        <input type="text" id="d-thanks-title" maxlength="80" oninput="renderPreview()">
+        <div style="height:14px;"></div>
+        <label for="d-thanks-body">Thank-you message</label>
+        <textarea id="d-thanks-body" rows="2" maxlength="400" oninput="renderPreview()"></textarea>
+        <p class="field-hint" style="margin-top:10px;">Shown after someone submits — a good spot for a discount code.</p>
+      </div>
+    </div>
+
+    <div>
+      <div class="preview-sticky">
+        <div class="preview-bar">
+          <span class="stat-label">Preview</span>
+          <div class="seg-control seg-control-sm">
+            <button type="button" class="seg is-active" data-view="form" onclick="setPreviewView('form')">Form</button>
+            <button type="button" class="seg" data-view="thanks" onclick="setPreviewView('thanks')">Thank-you</button>
+          </div>
+        </div>
+        <div class="preview-frame" id="preview"></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<template id="q-template">
+  <div class="q-field" data-q>
+    <div class="q-field-header">
+      <select data-type onchange="renderOptions(this)" style="max-width:220px;">
+        <option value="text">Text (open-ended)</option>
+        <option value="rating">Rating (1–5)</option>
+        <option value="multiple_choice">Multiple choice</option>
+        <option value="yes_no">Yes / No</option>
+      </select>
+      <div style="display:flex;align-items:center;gap:14px;">
+        <label class="req-toggle">
+          <input type="checkbox" data-required onchange="renderPreview()"> Required
+        </label>
+        <button class="btn btn-danger" style="padding:4px 10px;font-size:12px;" onclick="this.closest('[data-q]').remove(); renderPreview();">Remove</button>
+      </div>
+    </div>
+    <label>Question text</label>
+    <input type="text" data-text placeholder="e.g. What could we improve?" oninput="renderPreview()">
+    <div data-options-wrap style="margin-top:10px;display:none;">
+      <label>Options (one per line)</label>
+      <textarea data-options rows="3" placeholder="Option A&#10;Option B" oninput="renderPreview()"></textarea>
+    </div>
+  </div>
+</template>
+
+<script>
+const formId = "{{ form_id or '' }}";
+const PRESETS = ['#4FB08F','#5B8DEF','#E0715A','#D9A441','#A87BD6','#E86AA6','#3FBFB0','#8C949B'];
+
+let design = {
+  theme:'dark', accent:'#4FB08F', headline:'', intro:'We read every response — thanks for taking the time.',
+  thanks_title:'Thank you', thanks_body:'Your feedback has been received.',
+  use_global_logo:true, logo_ext:null, cover_ext:null, asset_version:0
+};
+let previewView = 'form';
+let pendingAsset = null;
+
+/* -------------------------------------------------------------- tabs ---- */
+function switchTab(name){
+  document.querySelectorAll('[data-panel]').forEach(p => p.hidden = p.dataset.panel !== name);
+  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('is-active', t.dataset.tab === name));
+  if(name === 'design') renderPreview();
+}
+
+/* --------------------------------------------------------- questions ---- */
+function addQuestion(){
+  const tpl = document.getElementById('q-template');
+  document.getElementById('questions').appendChild(tpl.content.cloneNode(true));
+  renderPreview();
+}
+function renderOptions(sel){
+  const wrap = sel.closest('[data-q]').querySelector('[data-options-wrap]');
+  wrap.style.display = sel.value === 'multiple_choice' ? 'block' : 'none';
+  renderPreview();
+}
+function collectQuestions(){
+  const out = [];
+  document.querySelectorAll('[data-q]').forEach((q, i) => {
+    const type = q.querySelector('[data-type]').value;
+    const optionsRaw = q.querySelector('[data-options]').value.trim();
+    out.push({
+      question_id: q.dataset.qid || null,
+      question_text: q.querySelector('[data-text]').value.trim(),
+      question_type: type,
+      options: type === 'multiple_choice' ? optionsRaw.split('\n').map(s=>s.trim()).filter(Boolean) : [],
+      logic_rules: {},
+      order_index: i,
+      is_required: q.querySelector('[data-required]').checked,
+    });
+  });
+  return out;
+}
+
+/* ------------------------------------------------------------ design ---- */
+function setTheme(theme){
+  design.theme = theme;
+  document.querySelectorAll('[data-theme]').forEach(b => b.classList.toggle('is-active', b.dataset.theme === theme));
+  renderPreview();
+}
+function onAccentInput(value){
+  const v = value.startsWith('#') ? value : '#' + value;
+  if(!/^#[0-9a-fA-F]{6}$/.test(v)) { document.getElementById('d-accent-hex').value = value; return; }
+  design.accent = v.toUpperCase();
+  document.getElementById('d-accent').value = design.accent;
+  document.getElementById('d-accent-hex').value = design.accent;
+  renderPreview();
+}
+function renderSwatches(){
+  document.getElementById('swatches').innerHTML = PRESETS.map(c =>
+    `<button type="button" class="swatch" style="background:${c}" title="${c}" onclick="onAccentInput('${c}')"></button>`
+  ).join('');
+}
+function readDesignFields(){
+  design.headline = document.getElementById('d-headline').value;
+  design.intro = document.getElementById('d-intro').value;
+  design.thanks_title = document.getElementById('d-thanks-title').value;
+  design.thanks_body = document.getElementById('d-thanks-body').value;
+}
+function fillDesignFields(){
+  document.getElementById('d-headline').value = design.headline || '';
+  document.getElementById('d-intro').value = design.intro || '';
+  document.getElementById('d-thanks-title').value = design.thanks_title || '';
+  document.getElementById('d-thanks-body').value = design.thanks_body || '';
+  document.getElementById('d-accent').value = design.accent;
+  document.getElementById('d-accent-hex').value = design.accent;
+  setTheme(design.theme);
+}
+
+/* ------------------------------------------------------------ assets ---- */
+function assetUrl(kind){
+  if(kind === 'logo' && !design.logo_ext) return null;
+  if(kind === 'cover' && !design.cover_ext) return null;
+  return `/branding/forms/${formId}/${kind}?v=${design.asset_version}`;
+}
+function renderAssets(){
+  renderAssetSlot('cover', 'Cover image', 'Wide banner, 1200×400 or similar');
+  renderAssetSlot('logo', 'Logo', design.use_global_logo && !design.logo_ext ? 'Using your global logo from Settings' : 'Overrides the global logo for this form');
+}
+function renderAssetSlot(kind, title, hint){
+  const el = document.getElementById('asset-' + kind);
+  const url = assetUrl(kind);
+  if(!formId){
+    el.innerHTML = `<div class="dropzone is-locked"><div class="dropzone-title">${title}</div>
+      <div class="dropzone-hint">Save the form once to enable image uploads</div></div>`;
+    return;
+  }
+  if(url){
+    el.innerHTML = `<div class="logo-preview">
+        <div class="logo-preview-frame ${kind === 'cover' ? 'is-cover' : ''}"><img src="${url}" alt=""></div>
+        <div style="flex:1;min-width:170px;">
+          <div style="font-size:13px;color:var(--ink-soft);margin-bottom:10px;">${title}</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn btn-secondary" onclick="pickAsset('${kind}')">Replace</button>
+            <button class="btn btn-danger" onclick="removeAsset('${kind}')">Remove</button>
+          </div>
+        </div>
+      </div>`;
+  } else {
+    el.innerHTML = `<div class="dropzone" data-kind="${kind}" role="button" tabindex="0"
+        aria-label="${title}: drop an image here or press Enter to browse">
+        <div class="dropzone-title">${title}</div>
+        <div class="dropzone-hint">${hint} — drop here or click</div>
+      </div>`;
+    wireDropzone(el.querySelector('.dropzone'), kind);
+  }
+}
+function wireDropzone(dz, kind){
+  if(!dz) return;
+  ['dragenter','dragover'].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.add('is-over'); }));
+  ['dragleave','dragend'].forEach(ev => dz.addEventListener(ev, () => dz.classList.remove('is-over')));
+  dz.addEventListener('drop', e => {
+    e.preventDefault(); dz.classList.remove('is-over');
+    if(e.dataTransfer.files.length) uploadAsset(kind, e.dataTransfer.files[0]);
+  });
+  dz.addEventListener('click', () => pickAsset(kind));
+  dz.addEventListener('keydown', e => { if(e.key==='Enter'||e.key===' '){ e.preventDefault(); pickAsset(kind); } });
+}
+function pickAsset(kind){
+  pendingAsset = kind;
+  document.getElementById('asset-input').click();
+}
+document.getElementById('asset-input').addEventListener('change', e => {
+  if(e.target.files.length && pendingAsset) uploadAsset(pendingAsset, e.target.files[0]);
+  e.target.value = '';
+});
+['dragover','drop'].forEach(ev => window.addEventListener(ev, e => e.preventDefault()));
+
+async function uploadAsset(kind, file){
+  if(!formId){ showToast('Save the form first', true); return; }
+  if(!file.type.startsWith('image/')){ showToast('That file isn\u2019t an image', true); return; }
+  showToast('Uploading\u2026');
+  const body = new FormData(); body.append('file', file);
+  const res = await fetch(`/api/forms/${formId}/branding/${kind}`, { method:'POST', body });
+  const data = await res.json().catch(()=>({}));
+  if(!res.ok){ showToast(data.detail || 'Upload failed', true); return; }
+  design = data;
+  fillDesignFields(); renderAssets(); renderPreview();
+  showToast(kind === 'cover' ? 'Cover updated' : 'Logo updated');
+}
+async function removeAsset(kind){
+  const res = await fetch(`/api/forms/${formId}/branding/${kind}`, { method:'DELETE' });
+  const data = await res.json().catch(()=>({}));
+  if(!res.ok){ showToast('Couldn\u2019t remove that image', true); return; }
+  design = data;
+  fillDesignFields(); renderAssets(); renderPreview();
+  showToast('Image removed');
+}
+
+/* ----------------------------------------------------------- preview ---- */
+function setPreviewView(view){
+  previewView = view;
+  document.querySelectorAll('[data-view]').forEach(b => b.classList.toggle('is-active', b.dataset.view === view));
+  renderPreview();
+}
+function mix(hex, target, t){
+  const p = h => [1,3,5].map(i => parseInt(h.slice(i, i+2), 16));
+  const [r1,g1,b1] = p(hex), [r2,g2,b2] = p(target);
+  const c = (a,b) => Math.round(a + (b-a)*t).toString(16).padStart(2,'0');
+  return `#${c(r1,r2)}${c(g1,g2)}${c(b1,b2)}`;
+}
+function luminance(hex){
+  const [r,g,b] = [1,3,5].map(i => parseInt(hex.slice(i,i+2),16)/255)
+    .map(c => c <= .04045 ? c/12.92 : Math.pow((c+.055)/1.055, 2.4));
+  return .2126*r + .7152*g + .0722*b;
+}
+// Mirrors branding.readable_on() on the server so the preview shows the
+// same button ink the live form will render.
+function inkOn(hex){
+  const contrast = (a,b) => {
+    const [hi,lo] = [luminance(a), luminance(b)].sort((x,y)=>y-x);
+    return (hi + .05) / (lo + .05);
+  };
+  return contrast('#0C1310', hex) >= contrast('#FFFFFF', hex) ? '#0C1310' : '#FFFFFF';
+}
+function renderPreview(){
+  readDesignFields();
+  const el = document.getElementById('preview');
+  if(!el) return;
+  const dark = design.theme === 'dark';
+  const bg = dark ? '#0F1210' : '#F7F6F3';
+  const surface = dark ? '#161A18' : '#FFFFFF';
+  const line = dark ? '#252B27' : '#E4E2DB';
+  const ink = dark ? '#E9ECE9' : '#1C1E26';
+  const inkSoft = dark ? '#98A19B' : '#585B66';
+  const field = dark ? '#121614' : '#FFFFFF';
+  const onAccent = inkOn(design.accent);
+
+  const name = document.getElementById('form-name').value.trim() || 'Untitled form';
+  const headline = (design.headline || '').trim() || name;
+  const cover = assetUrl('cover');
+  const logo = assetUrl('logo');
+
+  const head = `
+    ${cover ? `<img class="pv-cover" src="${cover}" alt="">` : ''}
+    ${logo ? `<img class="pv-logo" src="${logo}" alt="">` : ''}
+    <div class="pv-headline" style="color:${ink}">${escapeHtml(headline)}</div>
+    ${design.intro ? `<div class="pv-intro" style="color:${inkSoft}">${escapeHtml(design.intro)}</div>` : ''}`;
+
+  let card;
+  if(previewView === 'thanks'){
+    card = `<div class="pv-card" style="background:${surface};border-color:${line};text-align:center;padding:34px 18px;">
+        <div class="pv-headline" style="color:${ink};font-size:19px;margin:0 0 6px;">${escapeHtml(design.thanks_title || 'Thank you')}</div>
+        <div style="color:${inkSoft};font-size:13px;">${escapeHtml(design.thanks_body || '')}</div>
+      </div>`;
+  } else {
+    const qs = collectQuestions().filter(q => q.question_text);
+    const rows = (qs.length ? qs : [{question_text:'Your question appears here', question_type:'text', options:[]}])
+      .slice(0,3).map(q => {
+        const req = q.is_required ? ` <span style="color:${design.accent}">*</span>` : '';
+        let control = `<div class="pv-field" style="background:${field};border-color:${line};"></div>`;
+        if(q.question_type === 'rating'){
+          control = `<div style="display:flex;gap:6px;">` + [1,2,3,4,5].map((n,i) =>
+            `<div class="pv-chip" style="background:${i===0?design.accent:field};color:${i===0?onAccent:inkSoft};border-color:${line};">${n}</div>`).join('') + `</div>`;
+        } else if(q.question_type === 'yes_no'){
+          control = `<div style="display:flex;gap:6px;">` + ['Yes','No'].map((v,i) =>
+            `<div class="pv-chip pv-chip-wide" style="background:${i===0?design.accent:field};color:${i===0?onAccent:inkSoft};border-color:${line};">${v}</div>`).join('') + `</div>`;
+        } else if(q.question_type === 'multiple_choice'){
+          control = `<div class="pv-field" style="background:${field};border-color:${line};height:34px;display:flex;align-items:center;padding:0 10px;color:${inkSoft};font-size:12px;">${escapeHtml((q.options||[])[0] || 'Select…')}</div>`;
+        }
+        return `<div style="margin-bottom:14px;">
+            <div class="pv-label" style="color:${ink};">${escapeHtml(q.question_text)}${req}</div>${control}
+          </div>`;
+      }).join('');
+    card = `<div class="pv-card" style="background:${surface};border-color:${line};">
+        ${rows}
+        <div class="pv-btn" style="background:${design.accent};color:${onAccent};">Submit feedback</div>
+      </div>`;
+  }
+
+  el.style.background = bg;
+  el.innerHTML = `<div class="pv-inner">${head}${card}</div>`;
+}
+function escapeHtml(s){ const d=document.createElement('div'); d.innerText=s==null?'':s; return d.innerHTML; }
+
+/* -------------------------------------------------------------- save ---- */
+async function saveForm(){
+  const name = document.getElementById('form-name').value.trim();
+  if(!name){ switchTab('questions'); showToast('Give the form a name', true); return; }
+  const questions = collectQuestions();
+  if(questions.length === 0){ switchTab('questions'); showToast('Add at least one question', true); return; }
+
+  readDesignFields();
+  const url = formId ? `/api/forms/${formId}` : '/api/forms';
+  const res = await fetch(url, {
+    method: formId ? 'PUT' : 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ form_name: name, questions, config: { design } })
+  });
+  if(!res.ok){ showToast('Failed to save form', true); return; }
+  const data = await res.json();
+
+  if(!formId){
+    // Land back in the builder with an id, so images can be uploaded.
+    showToast('Form saved');
+    setTimeout(()=> window.location.href = `/builder/${data.form_id}`, 500);
+    return;
+  }
+  // New questions were just given ids server-side. Adopt them, or the next
+  // save would look like a fresh batch and archive the ones just created.
+  if(Array.isArray(data.question_ids)){
+    document.querySelectorAll('[data-q]').forEach((el, i) => {
+      if(data.question_ids[i]) el.dataset.qid = data.question_ids[i];
+    });
+  }
+  await fetch(`/api/forms/${formId}/design`, {
+    method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify(design)
+  });
+  showToast('Form saved');
+}
+
+/* -------------------------------------------------------------- load ---- */
+async function loadExisting(){
+  renderSwatches();
+  if(!formId){ addQuestion(); fillDesignFields(); renderAssets(); renderPreview(); return; }
+  const res = await fetch(`/api/forms/${formId}`);
+  const form = await res.json();
+  document.getElementById('form-name').value = form.form_name;
+  if(form.design) design = form.design;
+  // Fill the inputs BEFORE adding questions: addQuestion() renders the
+  // preview, which reads the design back out of these fields. Do it in the
+  // other order and the loaded design is overwritten with empty strings.
+  fillDesignFields();
+  form.questions.forEach(q => {
+    addQuestion();
+    const els = document.querySelectorAll('[data-q]');
+    const last = els[els.length-1];
+    last.dataset.qid = q.question_id;
+    last.querySelector('[data-required]').checked = !!q.is_required;
+    last.querySelector('[data-type]').value = q.question_type;
+    last.querySelector('[data-text]').value = q.question_text;
+    renderOptions(last.querySelector('[data-type]'));
+    last.querySelector('[data-options]').value = (q.options||[]).join('\n');
+  });
+  fillDesignFields(); renderAssets(); renderPreview();
+  if(window.location.hash === '#design') switchTab('design');
+}
+document.getElementById('form-name').addEventListener('input', renderPreview);
+loadExisting();
+</script>
+{% endblock %}
