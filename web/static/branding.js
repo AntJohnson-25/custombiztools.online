@@ -13,7 +13,10 @@ const DEFAULT_DESIGN = {
   thanks_body: "Your feedback has been received.",
   logo_path: null,
   cover_path: null,
+  logo_position: "left",
 };
+
+const LOGO_POSITIONS = ["left", "center", "right"];
 
 const TEXT_LIMITS = { headline: 120, intro: 400, thanks_title: 80, thanks_body: 400 };
 
@@ -65,6 +68,7 @@ function normalizeDesign(raw) {
   }
   if (typeof raw.logo_path === "string") d.logo_path = raw.logo_path;
   if (typeof raw.cover_path === "string") d.cover_path = raw.cover_path;
+  if (LOGO_POSITIONS.includes(raw.logo_position)) d.logo_position = raw.logo_position;
   return d;
 }
 

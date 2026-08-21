@@ -23,6 +23,12 @@ create policy branding_public_read on storage.objects
   to public
   using (bucket_id = 'branding');
 
+-- name is qualified as storage.objects.name below: public.forms also has a
+-- `name` column (the form's title), and inside each EXISTS subquery an
+-- unqualified `name` resolves to the nearer table (forms.name), not the
+-- outer storage.objects row. That shadowing made every one of these
+-- policies unsatisfiable (comparing a form id against its own title)
+-- despite looking correct — caught live 2026-08-21.
 create policy branding_owner_write on storage.objects
   for insert
   to authenticated
@@ -30,7 +36,7 @@ create policy branding_owner_write on storage.objects
     bucket_id = 'branding'
     and exists (
       select 1 from public.forms f
-      where f.id::text = split_part(name, '/', 1)
+      where f.id::text = split_part(storage.objects.name, '/', 1)
         and f.owner_id = (auth.jwt()->>'sub')
     )
   );
@@ -42,7 +48,7 @@ create policy branding_owner_update on storage.objects
     bucket_id = 'branding'
     and exists (
       select 1 from public.forms f
-      where f.id::text = split_part(name, '/', 1)
+      where f.id::text = split_part(storage.objects.name, '/', 1)
         and f.owner_id = (auth.jwt()->>'sub')
     )
   );
@@ -54,7 +60,7 @@ create policy branding_owner_delete on storage.objects
     bucket_id = 'branding'
     and exists (
       select 1 from public.forms f
-      where f.id::text = split_part(name, '/', 1)
+      where f.id::text = split_part(storage.objects.name, '/', 1)
         and f.owner_id = (auth.jwt()->>'sub')
     )
   );

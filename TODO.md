@@ -9,6 +9,42 @@ written but nothing is applied yet** and the web client does not exist.
 
 ---
 
+## FIXED 2026-08-21 — logo/header not showing on the survey
+
+Was actually two stacked bugs, both resolved:
+
+1. `0004_storage.sql` had never been applied — the `branding` bucket didn't
+   exist. Applied the bucket insert (the `create policy` statements had
+   already been applied in some earlier partial run and errored as
+   already-existing when re-run — harmless, left alone at the time).
+2. Once the bucket existed, uploads still 403'd with "new row violates
+   row-level security policy" — logged in as the correct Clerk user, with a
+   valid `role: authenticated` JWT, and `forms.owner_id` matching `sub`
+   exactly. Root cause: `branding_owner_write`/`_update`/`_delete` on
+   `storage.objects` each ran `split_part(name, '/', 1)` inside a `exists
+   (select ... from public.forms f where ...)` subquery. `public.forms` also
+   has a `name` column (the form's title), so the unqualified `name`
+   resolved to `f.name`, not the intended `storage.objects.name` — i.e. the
+   policy was comparing a form's UUID against its own title text, which can
+   never match. Every write was silently unsatisfiable regardless of auth
+   being perfectly correct. Fixed by qualifying it as
+   `storage.objects.name` in both `supabase/migrations/0004_storage.sql` and
+   the live policies (dropped + recreated the three). Verified end-to-end:
+   uploaded a logo + cover through `builder.html`, both render on `s.html`.
+
+`supabase/migrations/0004_storage.sql` now has the corrected, live-matching
+policy definitions (`storage.objects.name`, qualified). If this project is
+ever rebuilt from the migrations from scratch, that file is correct as-is —
+nothing further to paste.
+
+- [x] Apply `0004_storage.sql`, fix the RLS bug it turned out to have, and
+      confirm the logo renders on the public survey page. Done 2026-08-21 —
+      see the two-bug writeup above. Verified end-to-end in the browser:
+      uploaded a logo and cover image through `builder.html`, both render
+      correctly on `s.html`.
+
+---
+
 ## Beta v1 — scope, decided 2026-08-16
 
 **Single tenant, concierge beta.** You are the only account. You build each beta
@@ -96,7 +132,12 @@ Still to do before it is live:
       `ALL RLS ASSERTIONS PASSED`.** Do not skip. The anon key is public, so
       these policies are the only thing protecting customer data, and the
       failure mode is silent — a leak throws no error.
-- [ ] Create the Storage bucket for logos + its access policy (not yet written)
+- [x] Apply `supabase/migrations/0004_storage.sql` (Storage bucket for
+      logos/covers + its access policy). Done 2026-08-21 — see the fixed
+      **LIVE BUG** note at the top of this file: the bucket insert and the
+      write/update/delete policies had a `storage.objects.name` vs.
+      `forms.name` shadowing bug that made every write silently denied
+      regardless of correct auth. Fixed in the migration file and live.
 
 ## Phase 2 — auth (Clerk)
 

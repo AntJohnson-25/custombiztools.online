@@ -135,6 +135,12 @@ function renderBrandingImages() {
           ${preview("logo", design.logo_path)}
           <input type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" onchange="uploadBrandingImage('logo', this.files[0])">
         </div>
+        <label for="d-logo-position" style="margin-top:10px;">Logo position</label>
+        <select id="d-logo-position" onchange="design.logo_position = this.value">
+          <option value="left" ${design.logo_position === "left" ? "selected" : ""}>Left</option>
+          <option value="center" ${design.logo_position === "center" ? "selected" : ""}>Center</option>
+          <option value="right" ${design.logo_position === "right" ? "selected" : ""}>Right</option>
+        </select>
       </div>
       <div>
         <label>Cover image</label>
