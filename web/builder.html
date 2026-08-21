@@ -136,11 +136,14 @@ function renderBrandingImages() {
           <input type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" onchange="uploadBrandingImage('logo', this.files[0])">
         </div>
         <label for="d-logo-position" style="margin-top:10px;">Logo position</label>
-        <select id="d-logo-position" onchange="design.logo_position = this.value">
+        <select id="d-logo-position" onchange="design.logo_position = this.value; renderLogoPreview();">
           <option value="left" ${design.logo_position === "left" ? "selected" : ""}>Left</option>
           <option value="center" ${design.logo_position === "center" ? "selected" : ""}>Center</option>
           <option value="right" ${design.logo_position === "right" ? "selected" : ""}>Right</option>
         </select>
+        <label for="d-logo-size" style="margin-top:10px;">Logo size (<span id="d-logo-size-value">${design.logo_size}</span>px)</label>
+        <input type="range" id="d-logo-size" min="${LOGO_SIZE_MIN}" max="${LOGO_SIZE_MAX}" value="${design.logo_size}"
+               oninput="design.logo_size = Number(this.value); document.getElementById('d-logo-size-value').textContent = this.value; renderLogoPreview();">
       </div>
       <div>
         <label>Cover image</label>
@@ -150,7 +153,30 @@ function renderBrandingImages() {
         </div>
       </div>
     </div>
+    <div style="margin-top:14px;">
+      <label>Live preview</label>
+      <div id="logo-preview-stage" style="
+        border-radius:10px;border:1px solid var(--line);padding:16px;
+        background-image:
+          linear-gradient(45deg,#80808022 25%,transparent 25%),
+          linear-gradient(-45deg,#80808022 25%,transparent 25%),
+          linear-gradient(45deg,transparent 75%,#80808022 75%),
+          linear-gradient(-45deg,transparent 75%,#80808022 75%);
+        background-size:16px 16px;background-position:0 0,0 8px,8px -8px,-8px 0;
+      "></div>
+    </div>
   `;
+  renderLogoPreview();
+}
+
+function renderLogoPreview() {
+  const stage = document.getElementById("logo-preview-stage");
+  if (!stage) return;
+  const url = design.logo_path ? sb.storage.from("branding").getPublicUrl(design.logo_path).data.publicUrl : null;
+  const justify = design.logo_position === "center" ? "center" : design.logo_position === "right" ? "flex-end" : "flex-start";
+  stage.innerHTML = url
+    ? `<div style="display:flex;justify-content:${justify};"><img src="${url}" alt="" style="height:${design.logo_size}px;max-width:100%;"></div>`
+    : `<p style="color:var(--ink-soft);font-size:13px;margin:0;">Upload a logo to preview it here.</p>`;
 }
 
 async function uploadBrandingImage(kind, file) {

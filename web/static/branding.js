@@ -14,9 +14,11 @@ const DEFAULT_DESIGN = {
   logo_path: null,
   cover_path: null,
   logo_position: "left",
+  logo_size: 44,
 };
 
 const LOGO_POSITIONS = ["left", "center", "right"];
+const LOGO_SIZE_MIN = 24, LOGO_SIZE_MAX = 120;
 
 const TEXT_LIMITS = { headline: 120, intro: 400, thanks_title: 80, thanks_body: 400 };
 
@@ -69,6 +71,9 @@ function normalizeDesign(raw) {
   if (typeof raw.logo_path === "string") d.logo_path = raw.logo_path;
   if (typeof raw.cover_path === "string") d.cover_path = raw.cover_path;
   if (LOGO_POSITIONS.includes(raw.logo_position)) d.logo_position = raw.logo_position;
+  if (typeof raw.logo_size === "number" && isFinite(raw.logo_size)) {
+    d.logo_size = Math.min(LOGO_SIZE_MAX, Math.max(LOGO_SIZE_MIN, Math.round(raw.logo_size)));
+  }
   return d;
 }
 
