@@ -77,7 +77,7 @@ create index submissions_form_idx on public.submissions (form_id, created_at des
 create table public.answers (
   id             uuid primary key default gen_random_uuid(),
   submission_id  uuid not null references public.submissions (id) on delete cascade,
-  question_id    uuid not null references public.questions (id),
+  question_id    uuid not null references public.questions (id) on delete cascade,
   value          text
 );
 
